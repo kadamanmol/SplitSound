@@ -18,7 +18,7 @@ SplitSound processes audio on the computer where it runs. Neither client saves r
 | offscreen | Keep the mixer alive after the popup closes |
 | storage | Store local preferences and temporary capture warnings |
 
-The extension keeps active tab titles, tab IDs and selected output names in memory to display routes. A warning may retain a tab ID in browser session storage until dismissed. No page history or tab titles are written to persistent storage. Local settings may include the preferred output ID and per-device volume. Disable remembering in Settings to clear suggestions.
+The extension keeps active tab titles, tab IDs and selected output names in memory to display routes. Browser session storage holds routed tab IDs to detect capture loss after a worker restart. A warning can retain an affected tab ID until dismissed. No page history or tab titles are written to persistent storage. Local settings may include the preferred output ID and per-device volume. Disable remembering in Settings to clear suggestions.
 
 If the browser supports an output chooser, select each device using that chooser. Otherwise Chrome can require microphone permission before it reveals named speakers. Only the Find devices button requests that access. It opens the default input briefly and stops each microphone track immediately. The mixer never connects microphone samples to playback or recording. Chrome may retain the grant until revoked through its permissions settings.
 

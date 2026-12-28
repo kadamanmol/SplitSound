@@ -4,6 +4,10 @@ const dispatch = cmd => api.sendMessage({target:"engine", cmd})
 const mixer = async () => {
   const url = api.getURL("engine.html")
   if ((await api.getContexts({contextTypes:["OFFSCREEN_DOCUMENT"],documentUrls:[url]})).length) return
+  if (known.length) {
+    for (const id of known) notices[id]=true
+    await badge([])
+  }
   opening ??= chrome.offscreen.createDocument({
     url:"engine.html", reasons:["USER_MEDIA"],
     justification:"Play audio from user-selected tabs through their selected speakers even when the menu closes."
@@ -11,9 +15,14 @@ const mixer = async () => {
   await opening
 }
 const notices = {}
-const loaded=chrome.storage.session.get("lost").then(({lost})=>Object.assign(notices,lost || {}))
+let known = []
+const loaded=chrome.storage.session.get(["lost","known"]).then(data=>{
+  known=data.known || []
+  Object.assign(notices,data.lost || {})
+})
 async function badge(snapshot) {
-  await chrome.storage.session.set({lost:notices})
+  known=snapshot.map(r=>r.id)
+  await chrome.storage.session.set({lost:notices,known})
   const warn = snapshot.some(r=>r.waiting) || Object.keys(notices).length > 0
   await chrome.action.setBadgeBackgroundColor({color:warn ? "#b34415" : "#2463bf"})
   await chrome.action.setBadgeText({text:warn ? "!" : snapshot.length ? String(snapshot.length) : ""})
@@ -54,12 +63,21 @@ api.onMessage.addListener((msg,sender,respond)=>{
   return true
 })
 chrome.tabs.onRemoved.addListener(id=>{
-  delete notices[id]
-  dispatch({op:"stop",id}).catch(()=>{})
+  loaded.then(async()=>{
+    delete notices[id]
+    known=known.filter(key=>key!==id)
+    await chrome.storage.session.set({lost:notices,known})
+    dispatch({op:"stop",id}).catch(()=>{})
+  })
 })
 chrome.tabCapture.onStatusChanged.addListener(({tabId,status})=>{
   if (status==="error" || status==="stopped")
-    dispatch({op:"check",id:tabId}).catch(()=>{})
+    dispatch({op:"check",id:tabId}).catch(async()=>{
+      await loaded
+      if (!known.includes(tabId)) return
+      notices[tabId]=true
+      await badge(known.filter(k=>k!==tabId).map(id=>({id})))
+    })
 })
 
 chrome.storage.onChanged.addListener((changes,area)=>{

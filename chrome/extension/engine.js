@@ -47,7 +47,12 @@ const router=new Router({
         a.linearRampToValueAtTime(v,now+0.018)
       }
       const changed=()=>{
-        if (!closed && !ready()) { gain.gain.cancelScheduledValues(0); gain.gain.value=0; scan() }
+        if (!closed && !ready()) {
+          broken=true
+          gain.gain.cancelScheduledValues(0)
+          gain.gain.value=0
+          enqueue({op:"health"}).then(scan,scan)
+        }
       }
       ctx.addEventListener("sinkchange",changed)
       ctx.addEventListener("statechange",changed)
@@ -87,7 +92,7 @@ api.onMessage.addListener((message,sender,reply)=>{
   const cmd=message.cmd
   enqueue(cmd).then(rows=>{
     reply({rows})
-    if(cmd.op==="settings" || cmd.op==="start") scan()
+    if(cmd.op==="settings" || cmd.op==="start" || cmd.op==="switch") scan()
   },e=>reply({error:e.message}))
   return true
 })

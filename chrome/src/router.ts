@@ -19,7 +19,7 @@ interface Route {
 type Levels = {level?:number; muted?:boolean}
 export type Command = Levels & (
   | {op:"start"|"switch";id:number;device:string;label:string;token?:string;title?:string}
-  | {op:"list"|"dismiss"|"all";id?:number}
+  | {op:"list"|"dismiss"|"all"|"health";id?:number}
   | {op:"stop"|"check"|"level";id:number}
   | {op:"devices";devices:string[];id?:number}
   | {op:"settings";reconnect:boolean;id?:number}
@@ -82,6 +82,13 @@ export class Router {
     } else if (op==="check" && row && !this.io.live(row.stream)) {
       this.stop(row)
       this.io.warn(cmd.id)
+    } else if (op==="health") {
+      for (const r of this.routes.values()) {
+        if (r.output && !r.output.ready()) {
+          r.output.close(true)
+          r.output=undefined
+        }
+      }
     } else if (op==="devices") {
       for (const r of this.routes.values()) {
         if (!this.io.live(r.stream)) { this.stop(r); this.io.warn(r.id); continue }

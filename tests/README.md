@@ -3,6 +3,7 @@
 ## Deterministic checks
 
 - [Chrome routing tests](chrome/router.test.mjs) exercise the shipped router with simulated endpoints. A JavaScript ESM test host can load this entry point directly. It throws on a failed assertion and reports the check count. It needs no Chrome APIs or device permissions.
+- [Browser adapter tests](chrome/engine.test.mjs) simulate tab tracks, sink validation, output failure, device events, competing tabs and capture shutdown. Load this entry point in a separate JavaScript ESM test process. It replaces browser globals for the lifetime of the test.
 - [Mac policy tests](macOS/PolicyTests.swift) use the actual policy source. Open the root [Swift package](../Package.swift) in Xcode, choose the package scheme and select Product > Test. These tests cover output identity, disabled reconnection, gain bounds, mute and persisted fields. Build the separate [Mac project](../macOS/SplitSound.xcodeproj) to test the full application.
 - Simulations cannot verify Core Audio behavior, actual browser capture permissions or Bluetooth latency.
 

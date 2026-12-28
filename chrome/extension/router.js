@@ -53,6 +53,13 @@ export class Router {
     } else if (op==="check" && row && !this.io.live(row.stream)) {
       this.stop(row)
       this.io.warn(cmd.id)
+    } else if (op==="health") {
+      for (const r of this.routes.values()) {
+        if (r.output && !r.output.ready()) {
+          r.output.close(true)
+          r.output=undefined
+        }
+      }
     } else if (op==="devices") {
       for (const r of this.routes.values()) {
         if (!this.io.live(r.stream)) { this.stop(r); this.io.warn(r.id); continue }

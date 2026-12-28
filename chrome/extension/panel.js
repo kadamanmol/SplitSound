@@ -105,7 +105,7 @@ async function init() {
   })
   api.onMessage.addListener((msg,sender)=>{
     if(sender.id!==api.id || msg.target!=="worker" || !msg.rows || busy) return
-    if(msg.lost || msg.rows.some(r=>r.waiting) || dirty) {
+    if(msg.lost || msg.rows.some(r=>r.waiting) || dirty || msg.rows.length!==Number.parseInt($("count").textContent)) {
       dirty=msg.rows.some(r=>r.waiting)
       send("list").then(draw,failure)
     }

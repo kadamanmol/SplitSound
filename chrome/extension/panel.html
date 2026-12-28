@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>SplitSound</title>
+<link rel="stylesheet" href="ui.css"></head>
+<body><header><div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+<strong>SplitSound</strong><span id="count"></span><button id="settings" class="link">Settings</button></header>
+<main>
+<aside id="notice" role="alert" hidden>Capture ended. Sound may return to your Mac speakers. <button id="dismiss" class="link">Dismiss</button></aside>
+<div id="error" role="alert" hidden></div>
+<div id="current"></div>
+<p id="status" role="status">Checking available outputs...</p>
+<button class="link" id="devices">Find speakers and headphones</button>
+<details id="others" hidden><summary>Manage other tabs</summary><div id="list"></div></details>
+</main>
+<footer><span>Tab audio stays on this device.</span><button class="link" id="all" disabled>Restore All</button></footer>
+<template id="card">
+<section>
+<h2></h2>
+<p class="state"></p>
+<select aria-label="Audio output"></select>
+<div class="flex"><button class="mute" aria-pressed="false">Mute</button>
+<input type="range" min="0" max="100" aria-label="Volume"><output></output></div>
+<div class="flex"><button class="choose primary">Route Tab</button><button class="stop">Restore</button></div>
+</section></template><script type="module" src="panel.js"></script></body></html>

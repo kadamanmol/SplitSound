@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>SplitSound Settings</title>
+<link rel="stylesheet" href="ui.css"></head><body class="options">
+<header><div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><strong>SplitSound</strong></header>
+<main><h1>Settings</h1>
+<section><h2>Speakers and headphones</h2>
+<p id="explain"></p><button id="discover" class="primary">Find devices</button>
+<p id="message" role="status"></p><ul id="devices"></ul>
+<p>Connect both devices, return to each playing tab and select its output in the SplitSound menu. Leave Chrome on its default output in the Mac app.</p></section>
+<section><h2>Audio</h2>
+<label><input id="reconnect" type="checkbox"> Reconnect to the same output automatically</label>
+<label><input id="remember" type="checkbox"> Remember output and volume suggestions</label>
+<p>If Chrome ends capture, audio may return to your speakers. Routing follows the tab across navigation until restored or closed. Protected streams may be silent.</p></section>
+<section><h2>Privacy</h2><p>Live tab audio stays in memory on this computer. No analytics or recordings. Tab titles are shown only during routing. Device IDs and levels can be saved locally. Resetting suggestions does not revoke browser permissions or stop live routes.</p>
+<button id="reset">Clear Suggestions</button> <span id="result" role="status"></span></section>
+<p>SplitSound 0.2 &middot; Chrome 116 or later</p></main>
+<script type="module" src="options.js"></script></body></html>

@@ -1,0 +1,16 @@
+**/.DS_Store
+**/xcuserdata/
+**/DerivedData/
+**/.build/
+**/node_modules/
+*.xcuserstate
+*.dmg
+*.app/
+*.xcarchive/
+*.p12
+*.pem
+*.p8
+*.mobileprovision
+*.provisionprofile
+.env*
+dist/

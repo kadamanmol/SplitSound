@@ -1,5 +1,11 @@
 # Validation
 
+## v0.3 regression suite
+
+[The test entry point](checks.test.mjs) uses the Node.js test runner in a trusted development checkout. It loads seven client files and uses in-memory mock devices and a virtual clock. It checks 55 integration scenarios, 100,000 routing commands and a 576-case buffer model. The harness uses dynamic function evaluation only in the test environment. It is outside the extension package. Run each legacy suite in a separate process to avoid sharing mocked globals.
+
+[Results and physical testing guide](../docs/testing-0.3.md)
+
 ## Deterministic checks
 
 - [Chrome routing tests](chrome/router.test.mjs) exercise the shipped router with simulated endpoints. A JavaScript ESM test host can load this entry point directly. It throws on a failed assertion and reports the check count. It needs no Chrome APIs or device permissions.

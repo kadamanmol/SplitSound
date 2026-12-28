@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "name": "SplitSound",
   "description": "Choose speakers or headphones, mute and adjust volume for each playing tab. Audio stays on your device.",
   "minimum_chrome_version": "116",

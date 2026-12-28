@@ -28,7 +28,7 @@ summary{padding-top:14px;cursor:pointer;font-weight:600}
 #list section,.options section{margin-top:12px}
 footer{padding:12px 16px;border-top:1px solid var(--rule);font-size:12px;color:var(--sub);justify-content:space-between}
 #notice,#error{padding:12px;background:light-dark(#ffe4c3,#593816);border-radius:12px;margin-bottom:12px;overflow-wrap:anywhere}
-[aria-busy=true] main,[aria-busy=true] footer{opacity:.7;pointer-events:none}
+
 .options{width:min(100%,540px);margin:5vh auto}
 .options label{display:block;margin:12px 0}
 .options p{font-size:14px;margin:12px 0}

@@ -1,6 +1,7 @@
 const $=id=>document.getElementById(id)
 const api=chrome.runtime
-let tab,outputs=[],prefs={},busy=false,dirty=false
+let tab,outputs=[],prefs={levels:{}},dirty=false,revision=0,scanId=0,retry,readError=false
+const pending=new Map()
 function failure(e) {
   $("error").textContent=e.message || "Unable to change the output. Try reopening the menu."
   $("error").hidden=false
@@ -11,31 +12,52 @@ async function send(op,data={}) {
   return result
 }
 async function devices() {
-  outputs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>
-    d.kind==="audiooutput" && d.deviceId && !["default","communications"].includes(d.deviceId))
+  const attempt=++scanId
+  clearTimeout(retry)
+  try {
+    const list=await navigator.mediaDevices.enumerateDevices()
+    if (attempt!==scanId) return
+    outputs=list.filter(d=>d.kind==="audiooutput" && d.deviceId &&
+      !["default","communications"].includes(d.deviceId))
+    readError=false
+  } catch {
+    if (attempt!==scanId) return
+    outputs=[]
+    readError=true
+    retry=setTimeout(()=>devices().catch(failure),3000)
+  }
+  await refresh()
 }
 async function save(device,level) {
-  const current=await chrome.storage.local.get({remember:true,levels:{}})
-  if(!current.remember) return
-  const levels={...current.levels,[device]:level}
-  await chrome.storage.local.set({last:device,levels})
-  prefs={...prefs,last:device,levels}
+  const updated=await send("save",{device,level})
+  if (updated.levels) prefs=updated
+}
+async function refresh() {
+  const ticket=++revision
+  const result=await send("list")
+  if (ticket===revision) draw(result)
 }
 async function change(op,data={}) {
-  if(busy) return
-  busy=true
+  const selecting=op==="start" || op==="switch"
+  const ticket={}
+  if (selecting) {
+    pending.set(data.id,ticket)
+    $("all").disabled=false
+  }
+  if (op==="stop") pending.delete(data.id)
+  if (op==="all") pending.clear()
   $("error").hidden=true
-  document.body.setAttribute("aria-busy","true")
   try {
     const result=await send(op,data)
-    if(op==="start" || op==="switch") await save(data.device,data.level)
-    draw(result)
+    if (selecting && pending.get(data.id)===ticket) {
+      const active=result.rows.find(r=>r.id===data.id && r.device===data.device)
+      if (active) await save(active.device,active.level)
+    }
   } catch(e) {
-    failure(e)
-    try {draw(await send("list"))}catch{}
+    if (!selecting || pending.get(data.id)===ticket) failure(e)
   } finally {
-    busy=false
-    document.body.removeAttribute("aria-busy")
+    if (pending.get(data.id)===ticket) pending.delete(data.id)
+    await refresh().catch(failure)
   }
 }
 function card(row) {
@@ -60,26 +82,51 @@ function card(row) {
     choose.textContent=!row ? "Route Tab" : row.waiting && select.value===row.device ? "Retry" : "Switch Output"
     choose.disabled=!select.value || Boolean(row && !row.waiting && select.value===row.device)
   }
-  function adjust() {
-    paint()
-    if(row) send("level",levels()).catch(failure)
+  let sequence=0
+  let confirmed={...levels()}
+  async function adjust(update) {
+    if (!row) { paint();return }
+    const ticket=++sequence
+    try {
+      const state=await send("level",{id,...update})
+      if (ticket!==sequence) return
+      const actual=state.rows.find(r=>r.id===id)
+      if (!actual) throw Error("The tab is no longer routed.")
+      confirmed=actual
+      muted=actual.muted
+      paint()
+    } catch(e) {
+      if (ticket!==sequence) return
+      muted=confirmed.muted
+      slider.value=Math.round(confirmed.level*100)
+      paint()
+      failure(e)
+      await refresh().catch(failure)
+    }
   }
   select.onchange=()=>{
     if(!row) slider.value=Math.round((prefs.levels[select.value]??0.65)*100)
     paint()
   }
-  slider.oninput=adjust
+  slider.oninput=()=>{ paint();return adjust({level:levels().level}) }
   slider.onchange=()=>{if(row) save(row.device,levels().level).catch(failure)}
-  mute.onclick=()=>{muted=!muted;adjust()}
-  choose.onclick=()=>change(row ? "switch" : "start",{
-    ...levels(),device:select.value,label:select.selectedOptions[0].text
-  })
+  mute.onclick=async()=>{
+    if(!row){ muted=!muted;paint();return }
+    mute.disabled=true
+    try { await adjust({muted:!muted}) } finally { mute.disabled=false }
+  }
+  choose.onclick=()=>{
+    choose.disabled=true
+    return change(row ? "switch" : "start",{
+      ...(row ? {id} : levels()),device:select.value,label:select.selectedOptions[0].text
+    })
+  }
   find(".stop").hidden=!row
   find(".stop").onclick=()=>change("stop",{id})
   paint()
   return el
 }
-function draw({rows,warning}) {
+function draw({rows,warning,deviceError}) {
   dirty=rows.some(r=>r.waiting)
   $("notice").hidden=!warning
   $("current").replaceChildren(card(rows.find(r=>r.id===tab.id)))
@@ -87,29 +134,26 @@ function draw({rows,warning}) {
   $("list").replaceChildren(...others.map(card))
   $("others").hidden=!others.length
   $("count").textContent=rows.length+" routed"
-  $("all").disabled=!rows.length
-  $("status").textContent=outputs.length ? "Use the Mac default for Chrome while routing tabs." :
+  $("all").disabled=!rows.length && pending.size===0
+  $("status").textContent=readError || deviceError ? "Device status unknown. Retrying. You can still mute or restore audio." : outputs.length ? "Using both apps? Restore Chrome in the Mac mixer before routing tabs." :
     "Choose Find speakers and headphones to allow device discovery."
 }
 async function init() {
   ;[tab]=await chrome.tabs.query({active:true,currentWindow:true})
-  prefs=await chrome.storage.local.get({last:"",levels:{}})
-  await devices()
-  draw(await send("list"))
-  navigator.mediaDevices.addEventListener("devicechange",async()=>{
-    try {
-      await devices()
-      const result=await send("devices",{devices:outputs.map(d=>d.deviceId)})
-      if(!busy) draw(result)
-    } catch(e){failure(e)}
-  })
+  // A failed or slow enumeration must never hide the controls for existing routes.
+  await refresh()
+  prefs=await chrome.storage.local.get({last:"",levels:{}}).catch(()=>({last:"",levels:{}}))
+  navigator.mediaDevices.addEventListener("devicechange",()=>devices().catch(failure))
   api.onMessage.addListener((msg,sender)=>{
-    if(sender.id!==api.id || msg.target!=="worker" || !msg.rows || busy) return
+    if(sender.id!==api.id || msg.target!=="worker" ) return
+    if (typeof msg.deviceError==="boolean") { refresh().catch(failure);return }
+    if (!msg.rows) return
     if(msg.lost || msg.rows.some(r=>r.waiting) || dirty || msg.rows.length!==Number.parseInt($("count").textContent)) {
       dirty=msg.rows.some(r=>r.waiting)
-      send("list").then(draw,failure)
+      refresh().catch(failure)
     }
   })
+  await devices()
 }
 $("devices").onclick=$("settings").onclick=()=>api.openOptionsPage()
 $("dismiss").onclick=()=>change("dismiss")

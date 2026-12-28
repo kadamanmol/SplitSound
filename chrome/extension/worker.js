@@ -14,30 +14,78 @@ const mixer = async () => {
   }).finally(() => { opening = undefined })
   await opening
 }
+// A cancellation may arrive while a popup is waiting for a tab capture token.
+const selections=new Map()
 const notices = {}
+let badgeKey,storageKey,deviceError=false
+let updates=Promise.resolve()
+let saves=Promise.resolve()
+function savePreference({device,level,clear}) {
+  const write=saves.then(async()=>{
+    const store=chrome.storage.local
+    if (clear) { await store.remove(["last","levels"]); return {} }
+    const current=await store.get({remember:true,levels:{}})
+    if (!current.remember) return {}
+    if (!device || !Number.isFinite(level)) throw Error("Invalid output preference.")
+    const value={last:device,levels:{...current.levels,[device]:level}}
+    await store.set(value)
+    return value
+  })
+  saves=write.catch(()=>{})
+  return write
+}
 let known = []
 const loaded=chrome.storage.session.get(["lost","known"]).then(data=>{
   known=data.known || []
   Object.assign(notices,data.lost || {})
 })
-async function badge(snapshot) {
+function badge(snapshot) {
   known=snapshot.map(r=>r.id)
-  await chrome.storage.session.set({lost:notices,known})
-  const warn = snapshot.some(r=>r.waiting) || Object.keys(notices).length > 0
-  await chrome.action.setBadgeBackgroundColor({color:warn ? "#b34415" : "#2463bf"})
-  await chrome.action.setBadgeText({text:warn ? "!" : snapshot.length ? String(snapshot.length) : ""})
+  const state={lost:{...notices},known}
+  const warn = deviceError || snapshot.some(r=>r.waiting) || Object.keys(notices).length > 0
+  const text=warn ? "!" : snapshot.length ? String(snapshot.length) : ""
+  const key=JSON.stringify(state)
+  updates=updates.then(async()=>{
+    if (key!==storageKey) {
+      await chrome.storage.session.set(state)
+      storageKey=key
+    }
+    if (text!==badgeKey) {
+      await chrome.action.setBadgeBackgroundColor({color:warn ? "#b34415" : "#2463bf"})
+      await chrome.action.setBadgeText({text})
+      badgeKey=text
+    }
+  }).catch(()=>{storageKey=badgeKey=undefined})
+  return updates
 }
 async function handle(msg,sender) {
-  await loaded
+  if (sender.url===api.getURL("options.html") && msg.op==="clear") return savePreference({clear:true})
   if (sender.url === api.getURL("engine.html")) {
     if (msg.op==="preferences") return chrome.storage.local.get({reconnect:true})
+    await loaded
+    if (typeof msg.deviceError==="boolean") deviceError=msg.deviceError
     if (msg.lost) notices[msg.lost] = true
     if (msg.rows) await badge(msg.rows)
     return {}
   }
   if (sender.url !== api.getURL("panel.html")) throw Error("Open the SplitSound menu again.")
-  await mixer()
-  const {op,id} = msg
+  const {op,id}=msg
+  if (op==="save") return savePreference(msg)
+  const selecting=op==="start" || op==="switch"
+  const ticket={}
+  if (selecting) selections.set(id,ticket)
+  if (op==="stop") selections.delete(id)
+  if (op==="all") selections.clear()
+  try {
+    await loaded
+    if (op!=="level") await mixer()
+    return await operate(msg,()=>!selecting || selections.get(id)===ticket)
+  } finally {
+    if (selections.get(id)===ticket) selections.delete(id)
+  }
+}
+async function operate(msg,current) {
+  const {op,id}=msg
   if (op === "start") {
     const [tab] = await chrome.tabs.query({active:true,currentWindow:true})
     if (!tab || tab.id !== id) throw Error("Open SplitSound on the playing tab.")
@@ -46,14 +94,19 @@ async function handle(msg,sender) {
     const state = await dispatch({op:"list"})
     if (!state || state.error) throw Error("Mixer unavailable. Close the menu and retry.")
     if (!state.rows.some(r=>r.id===id)) {
+      if (!current()) throw Error("Selection cancelled.")
       msg.token = await chrome.tabCapture.getMediaStreamId({targetTabId:id})
     }
     msg.title = tab.title?.slice(0,96) || "Tab " + id
   }
   if (op === "dismiss" || op === "all") for (const k in notices) delete notices[k]
+  if (!current()) throw Error("Selection cancelled.")
   const result = await dispatch(msg)
   if (!result || result.error) throw Error(result?.error || "Mixer stopped. Check your Mac volume.")
+  if (op==="level") return result
+  if (!current()) throw Error("Selection cancelled.")
   if (op === "start") delete notices[id]
+  deviceError=!!result.deviceError && result.rows.length>0
   await badge(result.rows)
   return {...result, warning:Object.keys(notices).length>0}
 }
@@ -63,11 +116,14 @@ api.onMessage.addListener((msg,sender,respond)=>{
   return true
 })
 chrome.tabs.onRemoved.addListener(id=>{
+  selections.delete(id)
   loaded.then(async()=>{
     delete notices[id]
     known=known.filter(key=>key!==id)
-    await chrome.storage.session.set({lost:notices,known})
-    dispatch({op:"stop",id}).catch(()=>{})
+    storageKey=undefined
+    const response=await dispatch({op:"stop",id}).catch(()=>null)
+    if (response?.rows) await badge(response.rows)
+    else await chrome.storage.session.set({lost:notices,known})
   })
 })
 chrome.tabCapture.onStatusChanged.addListener(({tabId,status})=>{

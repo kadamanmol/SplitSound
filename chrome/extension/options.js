@@ -22,7 +22,8 @@ $("discover").onclick=async()=>{
   } catch(e) { $("message").textContent=e.message+" Check device permissions in Chrome and macOS." }
 }
 async function clear() {
-  await store.remove(["levels","last"])
+  const reply=await chrome.runtime.sendMessage({target:"worker",op:"clear"})
+  if (!reply || reply.error) { $("result").textContent="Could not clear suggestions. Please retry."; return }
   $("result").textContent="Suggestions cleared."
 }
 $("reset").onclick=clear

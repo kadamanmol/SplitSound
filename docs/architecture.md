@@ -30,9 +30,9 @@ flowchart LR
 
 ## Boundaries
 
-The Mac UI issues commands to a serialized coordinator. Only that coordinator mutates live routes. It publishes value snapshots for SwiftUI. Hardware listeners signal changes, and a slower health check catches missed events. Core Audio callbacks exchange samples through bounded single-producer, single-consumer queues. They never wait for the UI, allocate memory, or perform I/O to disk or the network.
+The Mac UI issues commands to a serialized coordinator. Only that coordinator mutates live routes. It publishes value snapshots for SwiftUI. Hardware listeners signal changes. A two-second health check reads counters. A missing route triggers discovery, with a full inventory fallback every twelve seconds while active. The coordinator checks readiness asynchronously and commits only after one complete output buffer. A failed switch leaves the previous route active. Core Audio callbacks exchange samples through bounded single-producer, single-consumer queues. They never wait for the UI, allocate memory, or perform I/O to disk or the network.
 
-Chrome's popup requests a user-initiated capture token through the service worker. The offscreen page owns live streams and serializes mixer operations so closing the popup or restarting the worker need not end playback. The worker handles browser permissions, badges and session warnings. Settings store device suggestions separately from live state.
+Chrome's popup requests a user-initiated capture token through the service worker. The offscreen page owns live streams. A pending operation belongs to one tab. A newer choice, Stop or Restore All cancels it, including a late capture token in the service worker. Gain and mute bypass output preparation. The worker serializes suggestion updates separately. Reconnection stays off until the preference is known. The worker handles browser permissions, badges and session warnings. Settings store device suggestions separately from live state.
 
 ## Lifecycle and invariants
 

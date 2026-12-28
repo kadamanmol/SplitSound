@@ -30,6 +30,10 @@ The menu bar app routes each application's live audio to a selected output. The 
 
 Start at low volume. Select each named output. Leave Chrome on its normal Mac output when using tab routing. **Restore All** returns playback to its normal path.
 
+## Testing v0.3.0
+
+Read the [upgrade and verification guide](docs/testing-0.3.md) before switching from v0.2. In particular, restore any existing routes before changing versions. If you use both clients, choose **Restore** for Chrome in the Mac mixer whenever the extension is routing tabs.
+
 ## Status
 
 Pre-release source for macOS 14.2+ and desktop Chrome 116+. The hardware and distribution checks are still outstanding. This repository does not contain a notarized installer or a Chrome Web Store release.

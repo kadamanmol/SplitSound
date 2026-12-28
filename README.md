@@ -1,3 +1,5 @@
+<img src="chrome/extension/icons/app-128.png" width="72" alt="">
+
 # SplitSound
 
 Play one video through a Bluetooth speaker and another through headphones on the same Mac.

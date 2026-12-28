@@ -2,17 +2,10 @@ import Foundation
 import CoreAudio
 import AppKit
 
-typealias ID = AudioObjectID
-struct Device: Identifiable, Equatable {
-    let id: String
-    let object: ID
-    let name: String
-    let rate: Double
-}
 struct Source: Identifiable {
     let id: String
     let name: String
-    var processes: [ID]
+    var processes: [HALObject]
     var playing: Bool
 }
 struct Failure: LocalizedError {
@@ -31,27 +24,27 @@ func requireOK(_ status: OSStatus, _ operation: String) throws {
 }
 
 enum Hardware {
-    static let system = ID(kAudioObjectSystemObject)
+    static let system = HALObject(kAudioObjectSystemObject)
     static func address(_ key: AudioObjectPropertySelector,
                         _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal)
                         -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: key, mScope: scope, mElement: kAudioObjectPropertyElementMain)
     }
-    static func list(_ id: ID, _ key: AudioObjectPropertySelector,
-                     _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> [ID]? {
+    static func list(_ id: HALObject, _ key: AudioObjectPropertySelector,
+                     _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> [HALObject]? {
         var a = address(key, scope)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(id, &a, 0, nil, &size) == noErr else { return nil }
         guard size > 0 else { return [] }
-        let stride = MemoryLayout<ID>.stride
+        let stride = MemoryLayout<HALObject>.stride
         guard Int(size) % stride == 0 else { return nil }
-        var items = [ID](repeating: 0, count: Int(size) / stride)
+        var items = [HALObject](repeating: 0, count: Int(size) / stride)
         let status = items.withUnsafeMutableBytes { raw in
             AudioObjectGetPropertyData(id, &a, 0, nil, &size, raw.baseAddress!)
         }
         return status == noErr ? Array(items.prefix(Int(size) / stride)) : nil
     }
-    static func string(_ id: ID, _ key: AudioObjectPropertySelector) -> String? {
+    static func string(_ id: HALObject, _ key: AudioObjectPropertySelector) -> String? {
         var a = address(key)
         var ref: Unmanaged<CFString>?
         var size = UInt32(MemoryLayout.size(ofValue: ref))
@@ -59,12 +52,12 @@ enum Hardware {
         guard status == noErr, let value = ref else { return nil }
         return value.takeRetainedValue() as String
     }
-    static func number(_ id: ID, _ key: AudioObjectPropertySelector) -> UInt32 {
+    static func number(_ id: HALObject, _ key: AudioObjectPropertySelector) -> UInt32 {
         var a = address(key), n: UInt32 = 0
         var size = UInt32(MemoryLayout.size(ofValue: n))
         return AudioObjectGetPropertyData(id, &a, 0, nil, &size, &n) == noErr ? n : 0
     }
-    static func rate(_ id: ID) -> Double {
+    static func rate(_ id: HALObject) -> Double {
         var a = address(kAudioDevicePropertyNominalSampleRate), n: Double = 0
         var size = UInt32(MemoryLayout.size(ofValue: n))
         return AudioObjectGetPropertyData(id, &a, 0, nil, &size, &n) == noErr ? n : 0
@@ -106,7 +99,7 @@ enum Hardware {
 }
 
 final class Listeners {
-    struct Watch: Hashable { let id: ID; let key: AudioObjectPropertySelector }
+    struct Watch: Hashable { let id: HALObject; let key: AudioObjectPropertySelector }
     private var blocks = [Watch: AudioObjectPropertyListenerBlock]()
     let queue: DispatchQueue
     init(_ queue: DispatchQueue) { self.queue = queue }

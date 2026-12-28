@@ -151,7 +151,7 @@ struct SourceRow: View {
         let saved = state.saved[app.id]
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                if let icon = NSRunningApplication.runningApplications(withBundleIdentifier: app.id).first?.icon {
+                if !app.id.hasPrefix("pid-"), let icon = NSRunningApplication.runningApplications(withBundleIdentifier: app.id).first?.icon {
                     Image(nsImage: icon).resizable().frame(width: 24, height: 24).accessibilityHidden(true)
                 } else { Image(systemName: "app").font(.title2) }
                 Text(app.name).font(.headline).lineLimit(1).help(app.id)

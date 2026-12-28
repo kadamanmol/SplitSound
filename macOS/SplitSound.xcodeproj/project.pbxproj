@@ -4,6 +4,8 @@
     classes = {};
     objectVersion = 56;
     objects = {
+        51A17A0D0000000000000012 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Policy.swift; sourceTree = "<group>"; };
+        51A17A0D000000000000003A = { isa = PBXBuildFile; fileRef = 51A17A0D0000000000000012; };
         51A17A0D000000000000000A = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Audio.h; sourceTree = "<group>"; };
         51A17A0D000000000000000B = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Audio.c; sourceTree = "<group>"; };
         51A17A0D000000000000000C = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capture.swift; sourceTree = "<group>"; };
@@ -33,12 +35,12 @@
         51A17A0D0000000000000005 = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SplitSound.app; sourceTree = BUILT_PRODUCTS_DIR; };
         51A17A0D0000000000000002 = { isa = PBXGroup; children = (51A17A0D0000000000000028, 51A17A0D0000000000000029, 51A17A0D000000000000002A, 51A17A0D000000000000002B, 51A17A0D0000000000000004, 51A17A0D0000000000000006,); sourceTree = "<group>"; };
         51A17A0D0000000000000028 = { isa = PBXGroup; children = (51A17A0D000000000000000A, 51A17A0D000000000000000B, 51A17A0D000000000000000C,); path = Audio; sourceTree = "<group>"; };
-        51A17A0D0000000000000029 = { isa = PBXGroup; children = (51A17A0D000000000000000D, 51A17A0D000000000000000E,); path = Routing; sourceTree = "<group>"; };
+        51A17A0D0000000000000029 = { isa = PBXGroup; children = (51A17A0D0000000000000012, 51A17A0D000000000000000D, 51A17A0D000000000000000E,); path = Routing; sourceTree = "<group>"; };
         51A17A0D000000000000002A = { isa = PBXGroup; children = (51A17A0D000000000000000F,); path = Interface; sourceTree = "<group>"; };
         51A17A0D000000000000002B = { isa = PBXGroup; children = (51A17A0D0000000000000010, 51A17A0D0000000000000011,); path = Configuration; sourceTree = "<group>"; };
         51A17A0D0000000000000004 = { isa = PBXGroup; children = (51A17A0D0000000000000014, 51A17A0D0000000000000015, 51A17A0D0000000000000016, 51A17A0D0000000000000017, 51A17A0D0000000000000018, 51A17A0D0000000000000019,); name = Frameworks; sourceTree = "<group>"; };
         51A17A0D0000000000000006 = { isa = PBXGroup; children = (51A17A0D0000000000000005,); name = Products; sourceTree = "<group>"; };
-        51A17A0D0000000000000007 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (51A17A0D0000000000000033, 51A17A0D0000000000000034, 51A17A0D0000000000000035, 51A17A0D0000000000000036, 51A17A0D0000000000000037,); runOnlyForDeploymentPostprocessing = 0; };
+        51A17A0D0000000000000007 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (51A17A0D000000000000003A, 51A17A0D0000000000000033, 51A17A0D0000000000000034, 51A17A0D0000000000000035, 51A17A0D0000000000000036, 51A17A0D0000000000000037,); runOnlyForDeploymentPostprocessing = 0; };
         51A17A0D0000000000000008 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (51A17A0D000000000000003C, 51A17A0D000000000000003D, 51A17A0D000000000000003E, 51A17A0D000000000000003F, 51A17A0D0000000000000040, 51A17A0D0000000000000041, 51A17A0D0000000000000048,); runOnlyForDeploymentPostprocessing = 0; };
         51A17A0D0000000000000003 = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (51A17A0D0000000000000039,); runOnlyForDeploymentPostprocessing = 0; };
         51A17A0D0000000000000046 = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/sparkle-project/Sparkle"; requirement = { kind = upToNextMajorVersion; minimumVersion = 2.7.1; }; };

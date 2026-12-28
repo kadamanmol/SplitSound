@@ -3,12 +3,12 @@ import Foundation
 
 // Owned by the serial routing queue. A private input aggregate never contains a microphone.
 final class Capture {
-    private var tap: ID = 0
-    private(set) var aggregate: ID = 0
+    private var tap: HALObject = 0
+    private(set) var aggregate: HALObject = 0
     private var core: OpaquePointer?
     private let uuid = UUID()
     private var description: CATapDescription?
-    private(set) var pids = [ID]()
+    private(set) var pids = [HALObject]()
     private(set) var initialRate: Double = 0
     private func descriptor(_ source: Source) -> CATapDescription {
         let tap = CATapDescription(stereoMixdownOfProcesses: source.processes)

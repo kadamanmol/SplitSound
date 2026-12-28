@@ -1,20 +1,6 @@
 import Foundation
 import CoreAudio
 
-enum RouteState: Equatable {
-    case inactive, preparing, active, suspended, reconnecting, restoring, failed
-}
-struct Preference: Codable, Equatable {
-    var device: String
-    var level: Float
-}
-struct RouteInfo {
-    var device: Device
-    var level: Float
-    var muted = false
-    var state: RouteState = .preparing
-    var gain: Float { muted ? 0 : level }
-}
 struct Snapshot {
     var devices = [Device]()
     var sources = [Source]()
@@ -29,14 +15,6 @@ enum Command {
     case restore(String)
     case volume(String, Float)
     case mute(String)
-}
-enum RoutePolicy {
-    static func canResume(_ device: Device?, preferred: String, enabled: Bool) -> Bool {
-        enabled && device?.id == preferred
-    }
-    static func safeLevel(_ level: Float) -> Float {
-        level.isFinite ? min(1, max(0, level)) : 0
-    }
 }
 final class Session {
     var info: RouteInfo
@@ -163,6 +141,7 @@ final class RoutingCoordinator {
             existing.info.state = .preparing
             emit()
             do {
+                if previous.state == .failed { throw Failure("Restore the failed route and select the app again.") }
                 try existing.connect(device)
                 save(source.id, existing.info)
             } catch {

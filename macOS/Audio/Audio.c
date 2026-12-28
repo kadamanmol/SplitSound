@@ -1,0 +1,241 @@
+#include "Audio.h"
+#include <stdatomic.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+// Each render endpoint owns a permanent SPSC queue. The producer never reads
+// control-thread pointers or touches a deallocated endpoint during a switch.
+enum { N=32768, K=32, P=512 };
+typedef struct {
+    float frames[N][2];
+    _Atomic unsigned w, r, drops, rendered;
+    _Atomic float gain;
+    _Atomic int enabled;
+    AudioUnit unit;
+    int started, initialized, primed;
+    unsigned minimum, target, stable;
+    double step, phase, drift;
+    float current, weights[P][K];
+} Sink;
+struct SSCore {
+    AudioObjectID device;
+    AudioDeviceIOProcID proc;
+    double rate;
+    int active, running;
+    _Atomic unsigned captured;
+    Sink sinks[2];
+};
+
+static OSStatus inputProc(AudioObjectID dev, const AudioTimeStamp *now,
+    const AudioBufferList *input, const AudioTimeStamp *inputTime,
+    AudioBufferList *output, const AudioTimeStamp *outputTime, void *context) {
+    SSCore *c=context;
+    if (!input || !input->mNumberBuffers) return noErr;
+    const AudioBuffer *buf=input->mBuffers;
+    const int packed=input->mNumberBuffers==1 && buf[0].mNumberChannels==2;
+    const int planar=input->mNumberBuffers==2 && buf[0].mNumberChannels==1 &&
+        buf[1].mNumberChannels==1 && buf[0].mDataByteSize==buf[1].mDataByteSize;
+    if ((!packed && !planar) || !buf[0].mData) return noErr;
+    const float *l=buf[0].mData, *right=packed ? l+1 : (const float *)buf[1].mData;
+    if (!right) return noErr;
+    unsigned stride=packed ? 2 : 1, count=buf[0].mDataByteSize/(stride*sizeof(float));
+    atomic_fetch_add_explicit(&c->captured,count,memory_order_relaxed);
+    for (int k=0;k<2;k++) {
+        Sink *s=&c->sinks[k];
+        if (!atomic_load(&s->enabled)) continue;
+        unsigned w=atomic_load_explicit(&s->w,memory_order_relaxed);
+        unsigned r=atomic_load_explicit(&s->r,memory_order_acquire);
+        if (count>N-(w-r)) { atomic_fetch_add(&s->drops,1); continue; }
+        for (unsigned i=0;i<count;i++) {
+            float *f=s->frames[(w+i)&(N-1)];
+            f[0]=l[i*stride]; f[1]=right[i*stride];
+        }
+        atomic_store_explicit(&s->w,w+count,memory_order_release);
+    }
+    return noErr;
+}
+
+// Build a Blackman-windowed sinc table off the real-time path.
+static void coefficients(Sink *s) {
+    double cutoff=0.94/fmax(1.0,s->step);
+    for (int p=0;p<P;p++) {
+        double sum=0;
+        for (int j=0;j<K;j++) {
+            double x=j-(K/2-1)-(double)p/P;
+            double a=2*M_PI*j/(K-1);
+            double sinc=fabs(x)<1e-10 ? cutoff : sin(M_PI*cutoff*x)/(M_PI*x);
+            sum+=(s->weights[p][j]=(float)(sinc*(0.42-0.5*cos(a)+0.08*cos(2*a))));
+        }
+        for (int j=0;j<K;j++) s->weights[p][j]/=(float)sum;
+    }
+}
+static OSStatus render(void *context, AudioUnitRenderActionFlags *flags,
+    const AudioTimeStamp *time, UInt32 bus, UInt32 count, AudioBufferList *out) {
+    Sink *s=context;
+    if (!out || out->mNumberBuffers!=1 || !out->mBuffers[0].mData ||
+        out->mBuffers[0].mDataByteSize<count*8) return -50;
+    float *d=out->mBuffers[0].mData;
+    memset(d,0,count*8);
+    atomic_fetch_add_explicit(&s->rendered,count,memory_order_relaxed);
+    unsigned r=atomic_load_explicit(&s->r,memory_order_relaxed);
+    unsigned w=atomic_load_explicit(&s->w,memory_order_acquire);
+    unsigned need=(unsigned)ceil(count*s->step*1.002)+K;
+    unsigned goal=s->target>need ? s->target : need;
+    if (!s->primed && w-r<goal) return noErr;
+    if (w-r>goal*3) {
+        r=w-goal; s->phase=0; s->current=0;
+        atomic_fetch_add(&s->drops,1);
+    }
+    s->primed=1;
+    double error=((double)(w-r)-goal)/goal;
+    s->drift+=0.015*(fmax(-.001,fmin(.001,error*.002))-s->drift);
+    double step=s->step*(1+s->drift);
+    float gain=atomic_load_explicit(&s->gain,memory_order_relaxed);
+    for (UInt32 i=0;i<count;i++) {
+        if (w-r<K) {
+            s->primed=0; s->phase=0; s->current=0; s->stable=0;
+            s->target=(unsigned)fmin(s->minimum*4,s->target+s->minimum/4);
+            atomic_fetch_add(&s->drops,1);
+            break;
+        }
+        float left=0, right=0;
+        const float *kernel=s->weights[(unsigned)(s->phase*P)];
+        for (unsigned j=0;j<K;j++) {
+            const float *f=s->frames[(r+j)&(N-1)];
+            left+=f[0]*kernel[j]; right+=f[1]*kernel[j];
+        }
+        s->current+=(gain-s->current)*0.012f;
+        if (gain==0 && s->current<.00001f) s->current=0;
+        d[2*i]=left*s->current; d[2*i+1]=right*s->current;
+        s->phase+=step;
+        unsigned advance=(unsigned)s->phase;
+        r+=advance; s->phase-=advance;
+    }
+    if (++s->stable>1200) {
+        if (s->target>s->minimum) s->target-=s->minimum/4;
+        s->stable=0;
+    }
+    atomic_store_explicit(&s->r,r,memory_order_release);
+    return noErr;
+}
+
+// All control calls are serialized. Retain callback storage on any HAL teardown error.
+#define TRY(expr) do { OSStatus rc=(expr); if(rc) return rc; } while(0)
+static OSStatus closeSink(Sink *s) {
+    atomic_store(&s->gain,0);
+    atomic_store(&s->enabled,0);
+    if (s->started) { TRY(AudioOutputUnitStop(s->unit)); s->started=0; }
+    if (s->initialized) { TRY(AudioUnitUninitialize(s->unit)); s->initialized=0; }
+    if (s->unit) { TRY(AudioComponentInstanceDispose(s->unit)); s->unit=NULL; }
+    return noErr;
+}
+OSStatus SSSuspend(SSCore *c) {
+    c->active=-1;
+    OSStatus a=closeSink(&c->sinks[0]), b=closeSink(&c->sinks[1]);
+    return a ? a : b;
+}
+OSStatus SSDestroy(SSCore *c) {
+    if (!c) return noErr;
+    OSStatus sinks=SSSuspend(c);
+    if (c->running) { TRY(AudioDeviceStop(c->device,c->proc)); c->running=0; }
+    if (c->proc) { TRY(AudioDeviceDestroyIOProcID(c->device,c->proc)); c->proc=NULL; }
+    if (!sinks) free(c);
+    return sinks;
+}
+OSStatus SSCreate(AudioObjectID input, SSCore **result) {
+    *result=NULL;
+    AudioObjectPropertyAddress a={kAudioDevicePropertyStreamFormat,
+        kAudioObjectPropertyScopeInput,kAudioObjectPropertyElementMain};
+    AudioStreamBasicDescription fmt={0};
+    UInt32 size=sizeof(fmt);
+    TRY(AudioObjectGetPropertyData(input,&a,0,NULL,&size,&fmt));
+    if (fmt.mFormatID!=kAudioFormatLinearPCM || !(fmt.mFormatFlags&kAudioFormatFlagIsFloat)
+        || fmt.mChannelsPerFrame!=2 || fmt.mBitsPerChannel!=32 ||
+        !(fmt.mSampleRate>=32000 && fmt.mSampleRate<=192000))
+        return kAudioUnitErr_FormatNotSupported;
+    SSCore *c=calloc(1,sizeof(*c));
+    if (!c) return -108;
+    *result=c;
+    c->device=input; c->rate=fmt.mSampleRate; c->active=-1;
+    atomic_init(&c->captured,0);
+    for (int k=0;k<2;k++) {
+        Sink *s=&c->sinks[k];
+        atomic_init(&s->w,0); atomic_init(&s->r,0); atomic_init(&s->drops,0);
+        atomic_init(&s->gain,0); atomic_init(&s->enabled,0); atomic_init(&s->rendered,0);
+    }
+    TRY(AudioDeviceCreateIOProcID(input,inputProc,c,&c->proc));
+    TRY(AudioDeviceStart(input,c->proc));
+    c->running=1;
+    return noErr;
+}
+static OSStatus prepare(Sink *s, AudioObjectID device, double rate) {
+    TRY(closeSink(s));
+    AudioComponentDescription desc={kAudioUnitType_Output,kAudioUnitSubType_HALOutput,
+        kAudioUnitManufacturer_Apple,0,0};
+    AudioComponent component=AudioComponentFindNext(NULL,&desc);
+    if (!component) return -50;
+    TRY(AudioComponentInstanceNew(component,&s->unit));
+    TRY(AudioUnitSetProperty(s->unit,kAudioOutputUnitProperty_CurrentDevice,
+        kAudioUnitScope_Global,0,&device,sizeof(device)));
+    AudioStreamBasicDescription hardware={0};
+    UInt32 size=sizeof(hardware);
+    TRY(AudioUnitGetProperty(s->unit,kAudioUnitProperty_StreamFormat,
+        kAudioUnitScope_Output,0,&hardware,&size));
+    if (!(hardware.mSampleRate>=32000 && hardware.mSampleRate<=192000) ||
+        hardware.mChannelsPerFrame<2) return kAudioUnitErr_FormatNotSupported;
+    s->step=rate/hardware.mSampleRate;
+    s->phase=0; s->drift=0; s->primed=0; s->stable=0; s->current=0;
+    s->target=s->minimum=(unsigned)(rate*.012);
+    coefficients(s);
+    AudioStreamBasicDescription client={
+        .mSampleRate=hardware.mSampleRate,.mFormatID=kAudioFormatLinearPCM,
+        .mFormatFlags=kAudioFormatFlagsNativeFloatPacked,.mBytesPerPacket=8,
+        .mFramesPerPacket=1,.mBytesPerFrame=8,.mChannelsPerFrame=2,.mBitsPerChannel=32
+    };
+    TRY(AudioUnitSetProperty(s->unit,kAudioUnitProperty_StreamFormat,kAudioUnitScope_Input,
+        0,&client,sizeof(client)));
+    AURenderCallbackStruct callback={render,s};
+    TRY(AudioUnitSetProperty(s->unit,kAudioUnitProperty_SetRenderCallback,
+        kAudioUnitScope_Input,0,&callback,sizeof(callback)));
+    TRY(AudioUnitInitialize(s->unit));
+    s->initialized=1;
+    atomic_store(&s->r,atomic_load(&s->w));
+    atomic_store(&s->rendered,0);
+    atomic_store(&s->enabled,1);
+    TRY(AudioOutputUnitStart(s->unit));
+    s->started=1;
+    // Require a render callback before retiring the old output, even on silent input.
+    for (int n=0;n<100 && !atomic_load(&s->rendered);n++) usleep(5000);
+    if (!atomic_load(&s->rendered)) return -20001;
+    AudioObjectID actual=0;
+    size=sizeof(actual);
+    TRY(AudioUnitGetProperty(s->unit,kAudioOutputUnitProperty_CurrentDevice,
+        kAudioUnitScope_Global,0,&actual,&size));
+    return actual==device ? noErr : -20002;
+}
+OSStatus SSConnect(SSCore *c, AudioObjectID output, float gain) {
+    int old=c->active, next=old==0 ? 1 : 0;
+    Sink *candidate=&c->sinks[next];
+    OSStatus status=prepare(candidate,output,c->rate);
+    if (status) { closeSink(candidate); return status; }
+    c->active=next;
+    atomic_store(&candidate->gain,gain);
+    if (old>=0) {
+        atomic_store(&c->sinks[old].gain,0);
+        usleep(20000);
+        closeSink(&c->sinks[old]);
+    }
+    return noErr;
+}
+void SSGain(SSCore *c,float gain) {
+    if (c && c->active>=0) atomic_store(&c->sinks[c->active].gain,gain);
+}
+unsigned SSDrops(SSCore *c) {
+    return atomic_load(&c->sinks[0].drops)+atomic_load(&c->sinks[1].drops);
+}
+unsigned SSFrames(SSCore *c) { return atomic_load(&c->captured); }
+unsigned SSRendered(SSCore *c) {
+    return c->active<0 ? 0 : atomic_load(&c->sinks[c->active].rendered);
+}

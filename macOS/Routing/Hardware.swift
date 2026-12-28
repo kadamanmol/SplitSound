@@ -17,7 +17,9 @@ func requireOK(_ status: OSStatus, _ operation: String) throws {
     let reason: String
     switch status {
     case kAudioUnitErr_FormatNotSupported: reason = "Select a stereo output at 44.1 or 48 kHz."
-    case -20001, -20002: reason = "The selected output is unavailable. Check its connection."
+    case -20003: reason = "This buffer size exceeds capacity. Use stereo at 44.1 or 48 kHz."
+    case -20001: reason = "No complete audio buffer arrived. Start playback and retry."
+    case -20002: reason = "The selected output is unavailable. Check its connection."
     default: reason = "Check audio capture permission and device availability."
     }
     throw Failure("\(operation) failed (\(status)). \(reason)")

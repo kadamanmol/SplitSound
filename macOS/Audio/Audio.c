@@ -3,7 +3,6 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 // Each render endpoint owns a permanent SPSC queue. The producer never reads
 // control-thread pointers or touches a deallocated endpoint during a switch.
@@ -12,10 +11,11 @@ typedef struct {
     float frames[N][2];
     _Atomic unsigned w, r, drops, rendered;
     _Atomic float gain;
-    _Atomic int enabled;
+    _Atomic int enabled, fault;
+    _Atomic unsigned inputBlock, outputBlock, queued;
     AudioUnit unit;
     int started, initialized, primed;
-    unsigned minimum, target, stable;
+    unsigned floorFrames, minimum, target, stable;
     double step, phase, drift;
     float current, weights[P][K];
 } Sink;
@@ -23,7 +23,7 @@ struct SSCore {
     AudioObjectID device;
     AudioDeviceIOProcID proc;
     double rate;
-    int active, running;
+    int active, pending, running;
     _Atomic unsigned captured;
     Sink sinks[2];
 };
@@ -45,6 +45,9 @@ static OSStatus inputProc(AudioObjectID dev, const AudioTimeStamp *now,
     for (int k=0;k<2;k++) {
         Sink *s=&c->sinks[k];
         if (!atomic_load(&s->enabled)) continue;
+        if (!count) continue;
+        if (count>N/2) { atomic_store(&s->fault,1); continue; }
+        if (count>atomic_load(&s->inputBlock)) atomic_store(&s->inputBlock,count);
         unsigned w=atomic_load_explicit(&s->w,memory_order_relaxed);
         unsigned r=atomic_load_explicit(&s->r,memory_order_acquire);
         if (count>N-(w-r)) { atomic_fetch_add(&s->drops,1); continue; }
@@ -75,14 +78,29 @@ static OSStatus render(void *context, AudioUnitRenderActionFlags *flags,
     const AudioTimeStamp *time, UInt32 bus, UInt32 count, AudioBufferList *out) {
     Sink *s=context;
     if (!out || out->mNumberBuffers!=1 || !out->mBuffers[0].mData ||
-        out->mBuffers[0].mDataByteSize<count*8) return -50;
+        out->mBuffers[0].mDataByteSize/8<count) return -50;
     float *d=out->mBuffers[0].mData;
     memset(d,0,count*8);
-    atomic_fetch_add_explicit(&s->rendered,count,memory_order_relaxed);
+    if (!count || !atomic_load(&s->enabled)) return noErr;
+    if (count>N) { atomic_store(&s->fault,1); return noErr; }
+    if (count>atomic_load(&s->outputBlock)) atomic_store(&s->outputBlock,count);
     unsigned r=atomic_load_explicit(&s->r,memory_order_relaxed);
     unsigned w=atomic_load_explicit(&s->w,memory_order_acquire);
-    unsigned need=(unsigned)ceil(count*s->step*1.002)+K;
-    unsigned goal=s->target>need ? s->target : need;
+    // Allow one complete producer burst plus one resampled output slice
+    // and FIR history. Keep room for a last burst while the queue primes.
+    unsigned burst=atomic_load(&s->inputBlock);
+    unsigned need=(unsigned)ceil(atomic_load(&s->outputBlock)*s->step*1.002)+K;
+    if (need>N || burst+need>N-burst+1) {
+        atomic_store(&s->fault,1);
+        return noErr;
+    }
+    if (!burst) return noErr;
+    s->minimum=burst+need>s->floorFrames ? burst+need : s->floorFrames;
+    unsigned ceiling=N-burst+1;
+    if (s->target<s->minimum) s->target=s->minimum;
+    if (s->target>ceiling) s->target=ceiling;
+    unsigned goal=s->target;
+    atomic_store(&s->queued,w-r);
     if (!s->primed && w-r<goal) return noErr;
     if (w-r>goal*3) {
         r=w-goal; s->phase=0; s->current=0;
@@ -93,10 +111,11 @@ static OSStatus render(void *context, AudioUnitRenderActionFlags *flags,
     s->drift+=0.015*(fmax(-.001,fmin(.001,error*.002))-s->drift);
     double step=s->step*(1+s->drift);
     float gain=atomic_load_explicit(&s->gain,memory_order_relaxed);
-    for (UInt32 i=0;i<count;i++) {
+    UInt32 i=0;
+    for (;i<count;i++) {
         if (w-r<K) {
             s->primed=0; s->phase=0; s->current=0; s->stable=0;
-            s->target=(unsigned)fmin(s->minimum*4,s->target+s->minimum/4);
+            s->target=(unsigned)fmin(ceiling,fmin(s->minimum*4,s->target+s->minimum/4));
             atomic_fetch_add(&s->drops,1);
             break;
         }
@@ -114,9 +133,11 @@ static OSStatus render(void *context, AudioUnitRenderActionFlags *flags,
         r+=advance; s->phase-=advance;
     }
     if (++s->stable>1200) {
-        if (s->target>s->minimum) s->target-=s->minimum/4;
+        if (s->target>s->minimum)
+            s->target=(unsigned)fmax(s->minimum,s->target-s->minimum/4);
         s->stable=0;
     }
+    if (i==count) atomic_fetch_add_explicit(&s->rendered,count,memory_order_release);
     atomic_store_explicit(&s->r,r,memory_order_release);
     return noErr;
 }
@@ -132,7 +153,7 @@ static OSStatus closeSink(Sink *s) {
     return noErr;
 }
 OSStatus SSSuspend(SSCore *c) {
-    c->active=-1;
+    c->pending=c->active=-1;
     OSStatus a=closeSink(&c->sinks[0]), b=closeSink(&c->sinks[1]);
     return a ? a : b;
 }
@@ -158,11 +179,13 @@ OSStatus SSCreate(AudioObjectID input, SSCore **result) {
     SSCore *c=calloc(1,sizeof(*c));
     if (!c) return -108;
     *result=c;
-    c->device=input; c->rate=fmt.mSampleRate; c->active=-1;
+    c->device=input; c->rate=fmt.mSampleRate; c->pending=c->active=-1;
     atomic_init(&c->captured,0);
     for (int k=0;k<2;k++) {
         Sink *s=&c->sinks[k];
         atomic_init(&s->w,0); atomic_init(&s->r,0); atomic_init(&s->drops,0);
+        atomic_init(&s->inputBlock,0); atomic_init(&s->outputBlock,0);
+        atomic_init(&s->queued,0); atomic_init(&s->fault,0);
         atomic_init(&s->gain,0); atomic_init(&s->enabled,0); atomic_init(&s->rendered,0);
     }
     TRY(AudioDeviceCreateIOProcID(input,inputProc,c,&c->proc));
@@ -187,7 +210,9 @@ static OSStatus prepare(Sink *s, AudioObjectID device, double rate) {
         hardware.mChannelsPerFrame<2) return kAudioUnitErr_FormatNotSupported;
     s->step=rate/hardware.mSampleRate;
     s->phase=0; s->drift=0; s->primed=0; s->stable=0; s->current=0;
-    s->target=s->minimum=(unsigned)(rate*.012);
+    s->target=s->minimum=s->floorFrames=(unsigned)(rate*.008);
+    atomic_store(&s->inputBlock,0); atomic_store(&s->outputBlock,0);
+    atomic_store(&s->queued,0); atomic_store(&s->fault,0);
     coefficients(s);
     AudioStreamBasicDescription client={
         .mSampleRate=hardware.mSampleRate,.mFormatID=kAudioFormatLinearPCM,
@@ -206,28 +231,56 @@ static OSStatus prepare(Sink *s, AudioObjectID device, double rate) {
     atomic_store(&s->enabled,1);
     TRY(AudioOutputUnitStart(s->unit));
     s->started=1;
-    // Require a render callback before retiring the old output, even on silent input.
-    for (int n=0;n<100 && !atomic_load(&s->rendered);n++) usleep(5000);
-    if (!atomic_load(&s->rendered)) return -20001;
+    return noErr;
+}
+OSStatus SSCancel(SSCore *c) {
+    int pending=c->pending;
+    c->pending=-1;
+    return pending<0 ? noErr : closeSink(&c->sinks[pending]);
+}
+OSStatus SSReap(SSCore *c) {
+    OSStatus result=noErr;
+    for (int k=0;k<2;k++) {
+        if (k==c->active || k==c->pending) continue;
+        OSStatus status=closeSink(&c->sinks[k]);
+        if (status) result=status;
+    }
+    return result;
+}
+OSStatus SSBegin(SSCore *c, AudioObjectID output) {
+    TRY(SSCancel(c));
+    int next=c->active==0 ? 1 : 0;
+    c->pending=next;
+    // The owner cancels on failure, retaining the previous endpoint.
+    return prepare(&c->sinks[next],output,c->rate);
+}
+OSStatus SSCommitIfReady(SSCore *c, AudioObjectID output, float gain) {
+    if (c->pending<0) return -50;
+    Sink *s=&c->sinks[c->pending];
+    if (atomic_load(&s->fault)) return -20003;
+    if (!atomic_load_explicit(&s->rendered,memory_order_acquire)) return 1;
     AudioObjectID actual=0;
-    size=sizeof(actual);
+    UInt32 size=sizeof(actual);
     TRY(AudioUnitGetProperty(s->unit,kAudioOutputUnitProperty_CurrentDevice,
         kAudioUnitScope_Global,0,&actual,&size));
-    return actual==device ? noErr : -20002;
-}
-OSStatus SSConnect(SSCore *c, AudioObjectID output, float gain) {
-    int old=c->active, next=old==0 ? 1 : 0;
-    Sink *candidate=&c->sinks[next];
-    OSStatus status=prepare(candidate,output,c->rate);
-    if (status) { closeSink(candidate); return status; }
-    c->active=next;
-    atomic_store(&candidate->gain,gain);
-    if (old>=0) {
-        atomic_store(&c->sinks[old].gain,0);
-        usleep(20000);
-        closeSink(&c->sinks[old]);
-    }
+    if (actual!=output) return -20002;
+    if (c->active>=0) atomic_store(&c->sinks[c->active].gain,0);
+    c->active=c->pending;
+    c->pending=-1;
+    atomic_store(&s->gain,gain);
     return noErr;
+}
+unsigned SSQueued(SSCore *c) {
+    return c->active<0 ? 0 : atomic_load(&c->sinks[c->active].queued);
+}
+unsigned SSInputBlock(SSCore *c) {
+    return c->active<0 ? 0 : atomic_load(&c->sinks[c->active].inputBlock);
+}
+unsigned SSOutputBlock(SSCore *c) {
+    return c->active<0 ? 0 : atomic_load(&c->sinks[c->active].outputBlock);
+}
+int SSFault(SSCore *c) {
+    return c->active<0 ? 0 : atomic_load(&c->sinks[c->active].fault);
 }
 void SSGain(SSCore *c,float gain) {
     if (c && c->active>=0) atomic_store(&c->sinks[c->active].gain,gain);

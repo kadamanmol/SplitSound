@@ -183,7 +183,7 @@ struct SourceRow: View {
                 }
             }
             if app.id.hasPrefix("com.google.Chrome") {
-                Text("For separate tabs, restore Chrome here and use the extension.")
+                Text("Using the tab extension? Choose Restore for Chrome here. Route other apps normally.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }.padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
@@ -228,13 +228,19 @@ struct Preferences: View {
                 Button("Restore All Audio") { mixer.send(.restoreAll) }
             }.tabItem { Label("Privacy", systemImage: "hand.raised") }
             Form {
-                Text("SplitSound 0.2").font(.title2.bold())
+                Text("SplitSound 0.3 · Testing").font(.title2.bold())
                 Text("Active routes: \(mixer.snapshot.routes.count)   Buffer events: \(mixer.snapshot.drops)")
+                ForEach(Array(mixer.snapshot.diagnostics.enumerated()), id: \.offset) { item in
+                    Text("Route \(item.offset + 1) · \(item.element)")
+                        .font(.caption.monospacedDigit()).textSelection(.enabled)
+                }
+                Text("Frames show input and output block sizes. Queued time excludes Bluetooth delay.")
+                    .font(.caption).foregroundStyle(.secondary)
                 if let updater = mixer.updater {
                     Button("Check for Updates...") { updater.checkForUpdates(nil) }
                 } else { Text("Development build. Signed updates are not configured.") }
                 Link("Support and release notes", destination: URL(string: "https://github.com/kadamanmol/SplitSound")!)
             }.tabItem { Label("About", systemImage: "info.circle") }
-        }.formStyle(.grouped).frame(width: 470, height: 300)
+        }.formStyle(.grouped).frame(width: 490, height: 380)
     }
 }

@@ -8,6 +8,7 @@ struct Snapshot {
     var saved = [String: Preference]()
     var message: String?
     var drops: UInt64 = 0
+    var diagnostics = [String]()
 }
 enum Command {
     case refresh, sleep, wake, restoreAll, clear, dismiss, preferences
@@ -19,6 +20,8 @@ enum Command {
 final class Session {
     var info: RouteInfo
     var capture: Capture
+    var attempt: UInt64 = 0
+    var rollback: RouteState?
     var missingSince: Date?
     var rendered: UInt32 = 0
     var captured: UInt32 = 0
@@ -30,15 +33,10 @@ final class Session {
         self.capture = capture
     }
     func suspend() {
+        attempt &+= 1
+        rollback = nil
         capture.suspend()
         info.state = .suspended
-    }
-    func connect(_ device: Device) throws {
-        try capture.connect(device, gain: info.gain)
-        info.device = device
-        info.state = .active
-        lastProgress = Date()
-        lastInput = Date()
     }
 }
 
@@ -50,6 +48,8 @@ final class RoutingCoordinator {
     private var retiring = [Capture]()
     private var pending: DispatchWorkItem?
     private var timer: DispatchSourceTimer?
+    private var pendingSave: DispatchWorkItem?
+    private var lastScan = Date.distantPast
     private var asleep = false
     private var stopped = false
     private var state = Snapshot()
@@ -70,6 +70,7 @@ final class RoutingCoordinator {
     func finish() {
         queue.sync {
             stopped = true
+            flushPreferences()
             pending?.cancel()
             listeners.observe([]) {}
             timer?.cancel()
@@ -80,6 +81,13 @@ final class RoutingCoordinator {
     private func emit() {
         state.routes = sessions.mapValues { $0.info }
         state.drops = sessions.values.reduce(UInt64(0)) { $0 + UInt64($1.capture.drops) }
+        state.diagnostics = sessions.keys.sorted().compactMap { key -> String? in
+            guard let s = self.sessions[key] else { return nil }
+            return "\(s.info.state) · \(s.capture.diagnostics) · \(Int(s.info.device.rate)) Hz output"
+        }
+        if sessions.values.contains(where: { $0.capture.cleanupPending }) {
+            state.message = "A previous output is still closing. SplitSound will retry."
+        }
         publish(state)
         let needed = !sessions.isEmpty || !retiring.isEmpty
         if needed && timer == nil && !stopped {
@@ -132,36 +140,91 @@ final class RoutingCoordinator {
     private func save(_ id: String, _ info: RouteInfo) {
         guard remember, !id.hasPrefix("pid-") else { return }
         state.saved[id] = Preference(device: info.device.id, level: info.level)
+        pendingSave?.cancel()
+        let task = DispatchWorkItem { [weak self] in self?.flushPreferences() }
+        pendingSave = task
+        queue.asyncAfter(deadline: .now() + .milliseconds(300), execute: task)
+    }
+    private func flushPreferences() {
+        guard pendingSave != nil else { return }
+        pendingSave?.cancel()
+        pendingSave = nil
+        guard remember else { return }
         if let data = try? JSONEncoder().encode(state.saved) { defaults.set(data, forKey: key) }
     }
+    // Deadline-based readiness leaves the control queue free between checks.
+    // A stop, suspension, or newer selection invalidates every older completion.
+    private func begin(_ id: String, _ s: Session, _ target: Device, automaticResume: Bool = false) {
+        s.attempt &+= 1
+        let token = s.attempt
+        s.rollback = s.rollback ?? s.info.state
+        s.info.state = automaticResume ? .reconnecting : .preparing
+        emit()
+        do {
+            try s.capture.begin(target)
+            poll(id, s, target, token, .now() + .seconds(1))
+        } catch { rollback(id, s, error) }
+    }
+    private func poll(_ id: String, _ s: Session, _ target: Device, _ token: UInt64, _ until: DispatchTime) {
+        guard !stopped, sessions[id] === s, s.attempt == token else { return }
+        do {
+            if s.info.state == .reconnecting && !automatic {
+                s.suspend()
+                emit()
+                return
+            }
+            if try s.capture.commit(target, gain: s.info.gain) {
+                s.rollback = nil
+                s.info.device = target
+                s.info.state = .active
+                s.lastProgress = Date()
+                s.lastInput = Date()
+                save(id, s.info)
+                emit()
+                queue.asyncAfter(deadline: .now() + .milliseconds(20)) { [weak self, weak s] in
+                    guard let self, let s, self.sessions[id] === s else { return }
+                    s.capture.reap()
+                    if s.capture.cleanupPending { self.emit() }
+                }
+                return
+            }
+            guard DispatchTime.now() < until else { throw Failure("No complete audio buffer arrived. Check playback and permissions.") }
+            queue.asyncAfter(deadline: .now() + .milliseconds(5)) { [weak self, weak s] in
+                if let s { self?.poll(id, s, target, token, until) }
+            }
+        } catch { rollback(id, s, error) }
+    }
+    private func rollback(_ id: String, _ s: Session, _ error: Error) {
+        s.capture.cancel()
+        let previous = s.rollback ?? .inactive
+        s.rollback = nil
+        state.message = error.localizedDescription
+        if previous == .inactive { remove(id) }
+        else { s.info.state = previous }
+        emit()
+    }
     private func select(_ source: Source, _ device: Device) {
+        guard !asleep else { return }
         state.message = nil
         if let existing = sessions[source.id] {
-            let previous = existing.info
-            existing.info.state = .preparing
-            emit()
-            do {
-                if previous.state == .failed { throw Failure("Restore the failed route and select the app again.") }
-                try existing.connect(device)
-                save(source.id, existing.info)
-            } catch {
-                existing.info = previous
-                state.message = error.localizedDescription
+            guard existing.info.state != .failed else {
+                state.message = "Restore the failed route and select the app again."
+                return
             }
+            begin(source.id, existing, device)
             return
         }
         let pref = state.saved[source.id]
         let level = pref?.device == device.id ? pref?.level ?? 0.65 : 0.65
-        let session = Session(RouteInfo(device: device, level: RoutePolicy.safeLevel(level)), Capture())
+        let info = RouteInfo(device: device, level: RoutePolicy.safeLevel(level), state: .inactive)
+        let session = Session(info, Capture())
         sessions[source.id] = session
-        emit()
         do {
             guard let current = Hardware.sources()?.first(where: { $0.id == source.id }) else {
                 throw Failure("Start playback in this app and try again.")
             }
             try session.capture.start(current)
-            try session.connect(device)
-            save(source.id, session.info)
+            begin(source.id, session, device)
         } catch {
             remove(source.id)
             state.message = error.localizedDescription
@@ -176,7 +239,7 @@ final class RoutingCoordinator {
             if let s = sessions[id] {
                 s.info.level = RoutePolicy.safeLevel(value)
                 s.capture.level(s.info.gain)
-                save(id, s.info)
+                if s.rollback == nil { save(id, s.info) }
             }
         case .mute(let id):
             if let s = sessions[id] {
@@ -200,6 +263,8 @@ final class RoutingCoordinator {
             refresh()
             return
         case .clear:
+            pendingSave?.cancel()
+            pendingSave = nil
             state.saved = [:]
             defaults.removeObject(forKey: key)
         }
@@ -208,9 +273,23 @@ final class RoutingCoordinator {
     private func refresh(checkProgress: Bool = false) {
         guard !stopped, !asleep else { return }
         retiring.removeAll { $0.stop() }
-        if let outputs = Hardware.devices() { state.devices = outputs }
-        if let apps = Hardware.sources() { state.sources = apps }
+        // HAL events trigger full discovery. The watchdog normally checks counters only.
+        let discover = !checkProgress || Date().timeIntervalSince(lastScan) >= 12 ||
+            sessions.values.contains { $0.info.state != .active }
+        if discover {
+            if let outputs = Hardware.devices() { state.devices = outputs }
+            if let apps = Hardware.sources() { state.sources = apps }
+            lastScan = Date()
+        }
         for (key,session) in Array(sessions) {
+            if session.capture.cleanupPending { session.capture.reap() }
+            if session.rollback != nil { continue }
+            if session.capture.fault {
+                session.suspend()
+                session.info.state = .failed
+                state.message = "The selected audio format exceeds the buffer capacity. Restore and choose a stereo device."
+                continue
+            }
             guard let app = state.sources.first(where: { $0.id == key }) else {
                 if session.missingSince == nil { session.missingSince = Date(); session.suspend() }
                 if Date().timeIntervalSince(session.missingSince ?? Date()) > 8 {
@@ -221,10 +300,11 @@ final class RoutingCoordinator {
             }
             session.missingSince = nil
             let device = state.devices.first { $0.id == session.info.device.id }
-            let currentRate = Hardware.rate(session.capture.aggregate)
+            if session.info.state == .failed { continue }
+            let currentRate = discover ? Hardware.rate(session.capture.aggregate) : session.capture.initialRate
             let formatChanged = currentRate > 0 && currentRate != session.capture.initialRate
             do {
-                if formatChanged || session.info.state == .failed { throw Failure("Capture format changed.") }
+                if formatChanged { throw Failure("Capture format changed.") }
                 try session.capture.update(app)
             } catch {
                 // Some drivers reject in-place membership changes. Establish a
@@ -248,7 +328,7 @@ final class RoutingCoordinator {
             if checkProgress && session.info.state == .active {
                 let output = session.capture.outputFrames
                 let input = session.capture.inputFrames
-                if output != session.rendered { session.lastProgress = Date() }
+                if !app.playing || !session.previouslyPlaying || output != session.rendered { session.lastProgress = Date() }
                 if input != session.captured || !app.playing || !session.previouslyPlaying { session.lastInput = Date() }
                 session.previouslyPlaying = app.playing
                 session.rendered = output
@@ -261,12 +341,10 @@ final class RoutingCoordinator {
             }
             if session.info.state == .suspended, let device,
                RoutePolicy.canResume(device, preferred: session.info.device.id, enabled: automatic) {
-                session.info.state = .reconnecting
-                do { try session.connect(device) }
-                catch { session.info.state = .suspended; state.message = error.localizedDescription }
+                begin(key, session, device, automaticResume: true)
             }
         }
-        observe()
+        if discover { observe() }
         emit()
     }
 }

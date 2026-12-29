@@ -1,5 +1,7 @@
 # SplitSound for Mac
 
+[Read the user guide](../docs/SplitSound-User-Guide.pdf) · [Download the offline HTML guide](https://github.com/kadamanmol/SplitSound/raw/refs/heads/main/docs/SplitSound-User-Guide.html)
+
 Use the menu bar mixer to send Chrome to a Bluetooth speaker and Safari to a headset. For two tabs in one Chrome window use [the extension](../chrome/README.md).
 
 ## Developer build

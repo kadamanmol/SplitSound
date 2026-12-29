@@ -4,6 +4,8 @@
 
 Play one video through a Bluetooth speaker and another through headphones on the same Mac.
 
+[Read the user guide](docs/SplitSound-User-Guide.pdf) · [Download the offline HTML guide](https://github.com/kadamanmol/SplitSound/raw/refs/heads/main/docs/SplitSound-User-Guide.html)
+
 **The problem**  
 Most apps follow the Mac's default sound output. Changing it can move both videos to the same device. Two tabs in a single browser are even harder to separate.
 
@@ -14,6 +16,7 @@ The menu bar app routes each application's live audio to a selected output. The 
 
 | Start here | What you will find |
 | --- | --- |
+| [User guide](docs/SplitSound-User-Guide.pdf) | Set up two videos, adjust sound and restore playback |
 | [Mac app](macOS/README.md) | Build and use the menu bar mixer with separate applications |
 | [Chrome extension](chrome/README.md) | Route two YouTube tabs in one browser |
 | [Architecture](docs/architecture.md) | Directory map, audio flow and recovery rules |

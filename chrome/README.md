@@ -1,5 +1,7 @@
 # SplitSound for Chrome
 
+[Read the user guide](../docs/SplitSound-User-Guide.pdf) · [Download the offline HTML guide](https://github.com/kadamanmol/SplitSound/raw/refs/heads/main/docs/SplitSound-User-Guide.html)
+
 Use the extension for two videos in different Chrome tabs. Each tab can use a different named speaker or headset. Chrome 116 or later is required. The extension is a developer preview.
 
 ## Install

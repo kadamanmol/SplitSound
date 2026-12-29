@@ -61,8 +61,14 @@ export async function regression(src) {
     const listeners={}
     const url=name=>"chrome-extension://test/"+name
     const deliver=(name,msg,from)=>new Promise((yes,no)=>{
+      if(env.rejectLevelAfter && msg.op==="level")
+        return set(()=>no(Error("level message failed")),env.rejectLevelAfter)
       if(env.rejectLevel && msg.op==="level")return no(Error("worker asleep"))
-      if(!listeners[name]?.(msg,{id:"test",url:url(from+".html")},yes))no(Error("No receiver"))
+      // Chrome serializes messages. The popup can also observe engine notifications.
+      const clone=v=>v===undefined ? v : JSON.parse(JSON.stringify(v))
+      const sender={id:"test",url:url(from+".html")}
+      if (name==="worker" && from==="engine") listeners.panel?.(clone(msg),sender,()=>{})
+      if(!listeners[name]?.(clone(msg),sender,v=>yes(clone(v))))no(Error("No receiver"))
     })
     const runtime=name=>({id:"test",getURL:url,getContexts:async()=>[{}],onMessage:{addListener:f=>listeners[name]=f},
       sendMessage:m=>deliver(m.target,m,name),openOptionsPage:()=>env.options=true})
@@ -74,6 +80,7 @@ export async function regression(src) {
     const worker={storage,tabs,runtime:runtime("worker"),action:{setBadgeBackgroundColor:async()=>{},setBadgeText:async v=>{env.badges++;env.badge=v.text}},
       tabCapture:{getMediaStreamId:async({targetTabId})=>{env.tokens++;if(env.tokenWait)await env.tokenWait.promise;return "token-"+targetTabId},
         onStatusChanged:{addListener:f=>env.status=f}}}
+    env.storage=storage
     env.installWorker=()=>Function("chrome",file("worker"))(worker)
     env.installWorker()
     const code=file("router").replace("export class","class")+"\n"+file("engine").replace(/^import .+$/m,"")
@@ -410,6 +417,186 @@ export async function regression(src) {
     const opts=await e.page("options")
     await opts.reset.onclick()
     check("reset removes earlier pending suggestions",!("levels" in e.local)&&!("last" in e.local))
+  }
+  // Force the first route to pause in each asynchronous startup stage.
+  for (const stage of ["token","capture","sink"]) {
+    for (const delay of [50,250,1000,3500]) {
+      for (const action of ["mute","zero","restore"]) {
+        const e=browser(), gate=deferred()
+        if (stage==="token") e.tokenWait=gate
+        if (stage==="capture") e.captureWait=gate
+        if (stage==="sink") e.gate.a=gate
+        const ui=await e.page("panel")
+        const find=s=>ui.current.children[0].querySelector(s)
+        const start=find(".choose").onclick()
+        await e.advance(delay)
+        if (action==="mute") await find(".mute").onclick()
+        if (action==="zero") {
+          const slider=find("input")
+          slider.value=0
+          await slider.oninput()
+          await slider.onchange()
+        }
+        if (action==="restore") await ui.all.onclick()
+        gate.resolve()
+        await start
+        await e.advance(40)
+        const rows=await e.state()
+        const silent=rows.length===1 && e.contexts[0]?.param.value===0 &&
+          (action==="mute" ? rows[0].muted : rows[0].level===0)
+        const clean=!rows.length && e.contexts.every(c=>c.state==="closed") &&
+          e.tracks.every(t=>t.readyState==="ended")
+        check(action+" during "+stage+" at "+delay+" ms",action==="restore" ? clean : silent)
+      }
+    }
+    for (const cancel of ["all","stop"]) {
+      const e=browser(),gate=deferred()
+      if(stage==="token")e.tokenWait=gate
+      if(stage==="capture")e.captureWait=gate
+      if(stage==="sink")e.gate.a=gate
+      const start=e.start()
+      await e.advance(100)
+      if(stage!=="token") { e.installWorker();await settle() }
+      const ui=await e.page("panel")
+      const stop=ui.current.children[0].querySelector(".stop")
+      const enabled=!ui.all.disabled && !stop.hidden
+      if(enabled) await (cancel==="all" ? ui.all : stop).onclick()
+      gate.resolve()
+      await start
+      await e.advance(40)
+      check("fresh popup "+cancel+" during "+stage,enabled && !(await e.state()).length &&
+        e.tracks.every(t=>t.readyState==="ended") && e.contexts.every(c=>c.state==="closed"))
+    }
+  }
+  for (const delay of [0,50,200,500,749,800]) {
+    const e=browser()
+    e.local={last:"a",levels:{a:.15}}
+    await e.start(1,"a",{level:.15})
+    const ui=await e.page("panel")
+    const get=s=>ui.current.children[0].querySelector(s)
+    const slider=get("input")
+    e.rejectLevelAfter=750
+    slider.value=99
+    const input=slider.oninput()
+    await e.advance(delay)
+    const change=get("input")===slider ? slider.onchange() : undefined
+    await e.advance(810)
+    await Promise.all([input,change])
+    const reverted=Number(get("input").value)===15 && e.local.levels.a===.15
+    await get(".stop").onclick()
+    const fresh=await e.page("panel")
+    await fresh.current.children[0].querySelector(".choose").onclick()
+    await settle()
+    check("reject volume before saving at "+delay+" ms",reverted && e.contexts.at(-1).param.value===.15)
+  }
+  {
+    const e=browser()
+    await e.start()
+    e.storage.session.get=async()=>{throw Error("session unavailable")}
+    e.installWorker()
+    const ui=await e.page("panel")
+    await e.send("level",1,{muted:true})
+    check("mute despite unavailable session cache",e.contexts[0].param.value===0 && !ui.all.disabled)
+    await ui.all.onclick()
+    check("restore despite unavailable session cache",!(await e.state()).length && e.tracks[0].readyState==="ended")
+  }
+  for (const count of [3,12]) {
+    const e=browser()
+    const ids=Array.from({length:count},(_,i)=>"device"+i)
+    e.devices=ids
+    for(const [i,id] of ids.entries())await e.start(i+1,id)
+    await e.change([])
+    for(const id of ids.slice(0,-1))e.gate[id]=deferred()
+    await e.change(ids)
+    await e.advance(2999)
+    check("healthy output among "+count+" reconnects",!(await e.state()).at(-1).waiting)
+    await e.send("all")
+    await e.advance(4100)
+    check("cleanup after "+count+" reconnects",e.contexts.every(c=>c.state==="closed"))
+  }
+  {
+    const e=browser()
+    e.devices=["default","communications"]
+    const options=await e.page("options"),ui=await e.page("panel")
+    check("options and panel both exclude aliases",options.devices.children.length===0 &&
+      ui.current.children[0].querySelector(".choose").disabled)
+  }
+  {
+    const e=browser()
+    e.enumFail=true
+    let options
+    try {options=await e.page("options")} catch {}
+    check("device discovery failure shows a recovery path",options?.message.textContent?.includes("again"))
+    e.enumFail=false
+    await options?.discover.onclick()
+    check("discovery retry",options?.devices.children.length===3)
+  }
+  {
+    const e=browser()
+    await e.send("save",1,{device:"b",level:.95})
+    e.storage.local.remove=async()=>{throw Error("busy")}
+    const options=await e.page("options")
+    options.remember.checked=false
+    await options.remember.onchange()
+    const ui=await e.page("panel")
+    const find=s=>ui.current.children[0].querySelector(s)
+    check("ignore retained suggestions after opt-out",e.local.remember===false &&
+      find("select").value==="a" && Number(find("input").value)===65)
+  }
+  {
+    const e=browser()
+    await e.start()
+    e.enumFail=true
+    await e.change(["a"])
+    e.closed(1)
+    await e.advance(60000)
+    check("closing last tab clears device error",e.badge==="" && !(await e.state()).length)
+  }
+  {
+    const e=browser()
+    e.local={last:"a",levels:{a:.9,b:.05}}
+    const ui=await e.page("panel")
+    const find=s=>ui.current.children[0].querySelector(s)
+    await find(".choose").onclick()
+    find("select").value="b"
+    find("select").onchange()
+    await find(".choose").onclick()
+    await e.advance(50)
+    check("respect quieter headset suggestion",e.contexts.at(-1).param.value===.05 && e.local.levels.b===.05)
+  }
+  {
+    const e=browser()
+    e.local={last:"a",levels:{a:.9,b:.05}}
+    const ui=await e.page("panel")
+    const find=s=>ui.current.children[0].querySelector(s)
+    await find(".choose").onclick()
+    e.gate.b=deferred()
+    find("select").value="b"
+    find("select").onchange()
+    const switchOutput=find(".choose").onclick()
+    await settle()
+    await find(".mute").onclick()
+    e.gate.b.resolve()
+    await switchOutput
+    await e.advance(50)
+    await find(".mute").onclick()
+    check("mute during switch keeps the quieter destination level",e.contexts.at(-1).param.value===.05)
+  }
+  {
+    const e=browser()
+    e.gate.a=deferred()
+    const start=e.start(1,"a",{level:.8})
+    await settle()
+    const ui=await e.page("panel")
+    const find=s=>ui.current.children[0].querySelector(s)
+    await find(".mute").onclick()
+    find("input").value=11
+    await find("input").oninput()
+    e.gate.a.resolve()
+    await start
+    await settle()
+    const row=(await e.state())[0]
+    check("new popup adjusts a pending route",row.muted && row.level===.11 && e.contexts[0].param.value===0)
   }
   return results
 }

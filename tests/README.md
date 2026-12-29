@@ -1,10 +1,10 @@
 # Validation
 
-## v0.3 regression suite
+## v0.3.1 regression suite
 
-[The test entry point](checks.test.mjs) uses the Node.js test runner in a trusted development checkout. It loads seven client files and uses in-memory mock devices and a virtual clock. It checks 55 integration scenarios, 100,000 routing commands and a 576-case buffer model. The harness uses dynamic function evaluation only in the test environment. It is outside the extension package. Run each legacy suite in a separate process to avoid sharing mocked globals.
+[The test entry point](checks.test.mjs) uses the Node.js test runner in a trusted development checkout. It loads seven client files and uses in-memory mock devices and a virtual clock. It checks 117 integration scenarios, 100,000 routing commands and 6,688 virtual buffer trials. The buffer tests exercise 576 baseline configurations, 4,320 extended configurations and 1,792 trials with delayed input. The harness uses dynamic function evaluation only in the test environment. It is outside the extension package. Run each legacy suite in a separate process to avoid sharing mocked globals.
 
-[Results and physical testing guide](../docs/testing-0.3.md)
+[Current results and verification steps](../docs/testing-0.3.1.md) · [Physical testing guide](../docs/testing-0.3.md)
 
 ## Deterministic checks
 

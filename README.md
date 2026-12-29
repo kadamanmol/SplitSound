@@ -30,9 +30,11 @@ The menu bar app routes each application's live audio to a selected output. The 
 
 Start at low volume. Select each named output. Leave Chrome on its normal Mac output when using tab routing. **Restore All** returns playback to its normal path.
 
-## Testing v0.3.0
+## Testing v0.3.1
 
-Read the [upgrade and verification guide](docs/testing-0.3.md) before switching from v0.2. In particular, restore any existing routes before changing versions. If you use both clients, choose **Restore** for Chrome in the Mac mixer whenever the extension is routing tabs.
+[Review the fixes, timing results and remaining hardware checks](docs/testing-0.3.1.md). A pending tab can be muted or restored before it starts playing. Switching a live tab to a quieter saved output now uses the lower volume.
+
+Read the [upgrade and verification guide](docs/testing-0.3.md) for the steps to replace a previous build. In particular, restore any existing routes before changing versions. If you use both clients, choose **Restore** for Chrome in the Mac mixer whenever the extension is routing tabs.
 
 ## Status
 

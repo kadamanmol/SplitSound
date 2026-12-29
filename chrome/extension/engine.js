@@ -125,7 +125,11 @@ api.onMessage.addListener((message,sender,reply)=>{
   const cmd=message.cmd
   if (cmd.op==="settings") ++preferenceVersion
   execute(cmd).then(rows=>{
-    reply({rows,deviceError:failures>0})
+    const pending=[]
+    for (const [id,job] of router.pending) {
+      if (!router.routes.has(id)) pending.push({id,device:job.device,level:job.level,muted:job.muted})
+    }
+    reply({rows,pending,deviceError:failures>0 && rows.length>0})
     if (["settings","start","switch"].includes(cmd.op)) scan()
     if (!rows.length && (cmd.op==="stop" || cmd.op==="all")) {
       clearTimeout(timer)

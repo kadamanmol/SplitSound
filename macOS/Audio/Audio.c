@@ -6,7 +6,9 @@
 
 // Each render endpoint owns a permanent SPSC queue. The producer never reads
 // control-thread pointers or touches a deallocated endpoint during a switch.
-enum { N=32768, K=32, P=512 };
+// Keep the original admission budget. The second half holds arrivals
+// between crossing the priming threshold and the next render callback.
+enum { Budget=32768, N=2*Budget, K=32, P=512 };
 typedef struct {
     float frames[N][2];
     _Atomic unsigned w, r, drops, rendered;
@@ -16,6 +18,8 @@ typedef struct {
     AudioUnit unit;
     int started, initialized, primed;
     unsigned floorFrames, minimum, target, stable;
+    unsigned reserve, recoveryStep, recoveryLimit, decayFrames, lastGap;
+    int recovering;
     double step, phase, drift;
     float current, weights[P][K];
 } Sink;
@@ -46,7 +50,7 @@ static OSStatus inputProc(AudioObjectID dev, const AudioTimeStamp *now,
         Sink *s=&c->sinks[k];
         if (!atomic_load(&s->enabled)) continue;
         if (!count) continue;
-        if (count>N/2) { atomic_store(&s->fault,1); continue; }
+        if (count>Budget/2) { atomic_store(&s->fault,1); continue; }
         if (count>atomic_load(&s->inputBlock)) atomic_store(&s->inputBlock,count);
         unsigned w=atomic_load_explicit(&s->w,memory_order_relaxed);
         unsigned r=atomic_load_explicit(&s->r,memory_order_acquire);
@@ -82,7 +86,7 @@ static OSStatus render(void *context, AudioUnitRenderActionFlags *flags,
     float *d=out->mBuffers[0].mData;
     memset(d,0,count*8);
     if (!count || !atomic_load(&s->enabled)) return noErr;
-    if (count>N) { atomic_store(&s->fault,1); return noErr; }
+    if (count>Budget) { atomic_store(&s->fault,1); return noErr; }
     if (count>atomic_load(&s->outputBlock)) atomic_store(&s->outputBlock,count);
     unsigned r=atomic_load_explicit(&s->r,memory_order_relaxed);
     unsigned w=atomic_load_explicit(&s->w,memory_order_acquire);
@@ -90,18 +94,30 @@ static OSStatus render(void *context, AudioUnitRenderActionFlags *flags,
     // and FIR history. Keep room for a last burst while the queue primes.
     unsigned burst=atomic_load(&s->inputBlock);
     unsigned need=(unsigned)ceil(atomic_load(&s->outputBlock)*s->step*1.002)+K;
-    if (need>N || burst+need>N-burst+1) {
+    if (need>Budget || burst+need>Budget-burst+1) {
         atomic_store(&s->fault,1);
         return noErr;
     }
     if (!burst) return noErr;
-    s->minimum=burst+need>s->floorFrames ? burst+need : s->floorFrames;
-    unsigned ceiling=N-burst+1;
+    // Leave 5 ms for scheduling jitter, or 20% of a long output slice
+    // for independent input/output clocks. Never exceed the working budget.
+    unsigned ceiling=Budget-burst+1;
+    unsigned margin=(unsigned)fmax(s->reserve,ceil(need*0.20));
+    s->minimum=(unsigned)fmin(ceiling,fmax(s->floorFrames,burst+need+margin));
+    unsigned recoveryMax=(unsigned)fmin(ceiling,s->minimum+s->recoveryLimit);
     if (s->target<s->minimum) s->target=s->minimum;
     if (s->target>ceiling) s->target=ceiling;
     unsigned goal=s->target;
     atomic_store(&s->queued,w-r);
-    if (!s->primed && w-r<goal) return noErr;
+    if (!s->primed && w-r<goal) {
+        // If the producer is still stalled, learn the gap while waiting.
+        // Ordinary startup and normal refill must not grow the target.
+        if (s->recovering && w-r==s->lastGap)
+            s->target=(unsigned)fmin(recoveryMax,goal+ceil(count*s->step));
+        s->lastGap=w-r;
+        return noErr;
+    }
+    s->recovering=0;
     if (w-r>goal*3) {
         r=w-goal; s->phase=0; s->current=0;
         atomic_fetch_add(&s->drops,1);
@@ -115,7 +131,8 @@ static OSStatus render(void *context, AudioUnitRenderActionFlags *flags,
     for (;i<count;i++) {
         if (w-r<K) {
             s->primed=0; s->phase=0; s->current=0; s->stable=0;
-            s->target=(unsigned)fmin(ceiling,fmin(s->minimum*4,s->target+s->minimum/4));
+            s->recovering=1; s->lastGap=w-r;
+            s->target=(unsigned)fmin(recoveryMax,s->target+s->recoveryStep);
             atomic_fetch_add(&s->drops,1);
             break;
         }
@@ -132,7 +149,8 @@ static OSStatus render(void *context, AudioUnitRenderActionFlags *flags,
         unsigned advance=(unsigned)s->phase;
         r+=advance; s->phase-=advance;
     }
-    if (++s->stable>1200) {
+    s->stable+=count;
+    if (s->stable>s->decayFrames) {
         if (s->target>s->minimum)
             s->target=(unsigned)fmax(s->minimum,s->target-s->minimum/4);
         s->stable=0;
@@ -211,6 +229,11 @@ static OSStatus prepare(Sink *s, AudioObjectID device, double rate) {
     s->step=rate/hardware.mSampleRate;
     s->phase=0; s->drift=0; s->primed=0; s->stable=0; s->current=0;
     s->target=s->minimum=s->floorFrames=(unsigned)(rate*.008);
+    s->reserve=(unsigned)ceil(rate*.005);
+    s->recoveryStep=(unsigned)ceil(rate*.008);
+    s->recoveryLimit=(unsigned)(rate*.090);
+    s->decayFrames=(unsigned)(hardware.mSampleRate*30);
+    s->lastGap=0; s->recovering=0;
     atomic_store(&s->inputBlock,0); atomic_store(&s->outputBlock,0);
     atomic_store(&s->queued,0); atomic_store(&s->fault,0);
     coefficients(s);

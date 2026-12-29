@@ -38,17 +38,23 @@ let known = []
 const loaded=chrome.storage.session.get(["lost","known"]).then(data=>{
   known=data.known || []
   Object.assign(notices,data.lost || {})
+}).catch(()=>{
+  // Session storage is a badge cache. The engine owns live routes.
+  known=[]
 })
 function badge(snapshot) {
   known=snapshot.map(r=>r.id)
+  if (!known.length) deviceError=false
   const state={lost:{...notices},known}
   const warn = deviceError || snapshot.some(r=>r.waiting) || Object.keys(notices).length > 0
   const text=warn ? "!" : snapshot.length ? String(snapshot.length) : ""
   const key=JSON.stringify(state)
   updates=updates.then(async()=>{
     if (key!==storageKey) {
-      await chrome.storage.session.set(state)
-      storageKey=key
+      try {
+        await chrome.storage.session.set(state)
+        storageKey=key
+      } catch { storageKey=undefined }
     }
     if (text!==badgeKey) {
       await chrome.action.setBadgeBackgroundColor({color:warn ? "#b34415" : "#2463bf"})
@@ -72,8 +78,15 @@ async function handle(msg,sender) {
   const {op,id}=msg
   if (op==="save") return savePreference(msg)
   const selecting=op==="start" || op==="switch"
-  const ticket={}
+  const ticket={id,device:msg.device,level:msg.level,muted:msg.muted}
   if (selecting) selections.set(id,ticket)
+  if (op==="level") {
+    const intent=selections.get(id)
+    if (intent) {
+      if (Number.isFinite(msg.level)) intent.level=msg.level
+      if (typeof msg.muted==="boolean") intent.muted=msg.muted
+    }
+  }
   if (op==="stop") selections.delete(id)
   if (op==="all") selections.clear()
   try {
@@ -81,7 +94,11 @@ async function handle(msg,sender) {
     if (op!=="level") await mixer()
     return await operate(msg,()=>!selecting || selections.get(id)===ticket)
   } finally {
-    if (selections.get(id)===ticket) selections.delete(id)
+    if (selections.get(id)===ticket) {
+      selections.delete(id)
+      // A replacement popup may be waiting for this operation to end.
+      api.sendMessage({target:"panel",settled:id}).catch(()=>{})
+    }
   }
 }
 async function operate(msg,current) {
@@ -101,8 +118,15 @@ async function operate(msg,current) {
   }
   if (op === "dismiss" || op === "all") for (const k in notices) delete notices[k]
   if (!current()) throw Error("Selection cancelled.")
+  // During token acquisition the worker owns the intent. After dispatch,
+  // the engine also receives level commands while the route is preparing.
+  if (op==="start" || op==="switch") Object.assign(msg,selections.get(id))
   const result = await dispatch(msg)
   if (!result || result.error) throw Error(result?.error || "Mixer stopped. Check your Mac volume.")
+  const pending=new Map(selections)
+  for (const job of result.pending || []) pending.set(job.id,job)
+  for (const row of result.rows) pending.delete(row.id)
+  result.pending=[...pending.values()]
   if (op==="level") return result
   if (!current()) throw Error("Selection cancelled.")
   if (op === "start") delete notices[id]
@@ -123,7 +147,7 @@ chrome.tabs.onRemoved.addListener(id=>{
     storageKey=undefined
     const response=await dispatch({op:"stop",id}).catch(()=>null)
     if (response?.rows) await badge(response.rows)
-    else await chrome.storage.session.set({lost:notices,known})
+    else await badge(known.map(id=>({id})))
   })
 })
 chrome.tabCapture.onStatusChanged.addListener(({tabId,status})=>{

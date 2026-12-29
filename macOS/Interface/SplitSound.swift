@@ -228,7 +228,7 @@ struct Preferences: View {
                 Button("Restore All Audio") { mixer.send(.restoreAll) }
             }.tabItem { Label("Privacy", systemImage: "hand.raised") }
             Form {
-                Text("SplitSound 0.3 · Testing").font(.title2.bold())
+                Text("SplitSound 0.3.1 · Testing").font(.title2.bold())
                 Text("Active routes: \(mixer.snapshot.routes.count)   Buffer events: \(mixer.snapshot.drops)")
                 ForEach(Array(mixer.snapshot.diagnostics.enumerated()), id: \.offset) { item in
                     Text("Route \(item.offset + 1) · \(item.element)")

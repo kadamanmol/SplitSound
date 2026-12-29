@@ -33,7 +33,7 @@ export class Router {
     let row=this.routes.get(id)
     if (!row && (!cmd.token || cmd.op!=="start")) throw Error("Select this tab again.")
     this.cancel(id)
-    const job={device,automatic}
+    const job={device,automatic,level:cmd.level,muted:cmd.muted}
     this.pending.set(id,job)
     const current=()=>this.pending.get(id)===job
     let candidate
@@ -42,9 +42,8 @@ export class Router {
         const stream=await this.io.capture(cmd.token,id)
         if (!current()) { this.io.release(stream); return }
         job.fresh=stream
-        row={id,title:cmd.title || "Tab",stream,level:0.65,muted:false,version:0}
+        row={id,title:cmd.title || "Tab",stream,level:0.65,muted:false}
       }
-      const version=row.version
       // Coalesce a burst of switches before allocating an AudioContext.
       await Promise.resolve()
       if (!current()) return
@@ -53,7 +52,7 @@ export class Router {
       if (!this.io.live(row.stream) || !candidate.ready()) throw Error("Output unavailable.")
       // Preserve gain changes made while the new endpoint was being prepared.
       const next={...row}
-      if (version===row.version) this.level(next,cmd)
+      this.level(next,job)
       candidate.gain(next.muted ? 0 : next.level)
       const previous=row.output
       Object.assign(row,next,{output:candidate,device,label})
@@ -86,32 +85,31 @@ export class Router {
       }
       if (!r.output && exists && this.reconnect && !this.pending.has(r.id)) queue.push(r)
     }
-    // Re-check identity after every await. Another scan, stop or user choice wins.
-    const scan=++this.scan
-    const resume=async()=>{
-      while (queue.length && this.reconnect && scan===this.scan) {
-        const r=queue.shift()
-        if (this.routes.get(r.id)!==r || r.output || this.pending.has(r.id)) continue
-        try {
-          await this.select({op:"switch",id:r.id,device:r.device,label:r.label},true)
-        } catch { /* Retry only on a later device snapshot. */ }
-      }
-    }
-    await Promise.all([resume(),resume()])
+    // Each route already owns a distinct stream. Replace at most one output
+    // per suspended route, without waiting for unrelated devices to time out.
+    await Promise.all(queue.map(async r=>{
+      try {
+        await this.select({op:"switch",id:r.id,device:r.device,label:r.label},true)
+      } catch { /* Retry on the next inventory. */ }
+    }))
   }
-  scan=0
   async run(cmd) {
     const {op,id}=cmd
     const row=this.routes.get(id)
     if (op==="start" || op==="switch") await this.select(cmd)
-    else if (op==="level" && row) {
-      const next={...row}
-      this.level(next,cmd)
-      row.output?.gain(next.muted ? 0 : next.level)
-      Object.assign(row,next,{version:row.version+1})
+    else if (op==="level") {
+      // Apply just the edited fields. Muting while switching must not erase
+      // a quieter destination level, and a new level must not undo a mute.
+      if (row) {
+        const next={...row}
+        this.level(next,cmd)
+        row.output?.gain(next.muted ? 0 : next.level)
+        Object.assign(row,next)
+      }
+      const job=this.pending.get(cmd.id)
+      if (job) this.level(job,cmd)
     } else if (op==="stop") this.stop(cmd.id)
     else if (op==="all") {
-      ++this.scan
       for (const key of new Set([...this.pending.keys(),...this.routes.keys()])) this.stop(key)
     } else if (op==="check" && row && !this.io.live(row.stream)) {
       this.stop(row.id)
@@ -127,7 +125,6 @@ export class Router {
     else if (op==="settings") {
       this.reconnect=cmd.reconnect
       if (!this.reconnect) {
-        ++this.scan
         for (const [key,job] of this.pending) if (job.automatic) this.cancel(key)
       }
     }

@@ -4,10 +4,22 @@ const picker=typeof media.selectAudioOutput==="function"
 $("explain").textContent=picker ?
   "Choose an output in Chrome. Repeat for each speaker or headset you want to make available." :
   "Chrome may hide outputs until you grant microphone access. Find devices briefly opens the default microphone and immediately stops all its tracks. No samples are processed or saved. Chrome may remember permission. Revoke it in Chrome settings at any time."
+let inventory=0
 async function list(){
-  const items=(await media.enumerateDevices()).filter(d=>d.kind==="audiooutput" && d.label)
-  $("devices").replaceChildren(...items.map(d=>{
-    const li=document.createElement("li"); li.textContent=d.label;return li
+  const ticket=++inventory
+  let devices
+  try { devices=await media.enumerateDevices() }
+  catch {
+    if (ticket!==inventory) return
+    $("devices").replaceChildren()
+    $("message").textContent="Could not list outputs. Try Find devices again."
+    return
+  }
+  if (ticket!==inventory) return
+  const items=devices.filter(d=>d.kind==="audiooutput" && d.deviceId &&
+    !["default","communications"].includes(d.deviceId))
+  $("devices").replaceChildren(...items.map((d,index)=>{
+    const li=document.createElement("li"); li.textContent=d.label || "Output "+(index+1);return li
   }))
   $("message").textContent=items.length ? "Available outputs" : "No named devices available."
 }
@@ -22,7 +34,7 @@ $("discover").onclick=async()=>{
   } catch(e) { $("message").textContent=e.message+" Check device permissions in Chrome and macOS." }
 }
 async function clear() {
-  const reply=await chrome.runtime.sendMessage({target:"worker",op:"clear"})
+  const reply=await chrome.runtime.sendMessage({target:"worker",op:"clear"}).catch(()=>null)
   if (!reply || reply.error) { $("result").textContent="Could not clear suggestions. Please retry."; return }
   $("result").textContent="Suggestions cleared."
 }
